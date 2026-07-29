@@ -1,0 +1,146 @@
+name: CI
+
+# Two deliberately separate jobs.
+#
+# `verify` needs no npm registry at all: the four zero-dependency packages run
+# straight off Node's type stripping, so it gives full assertion coverage in
+# seconds even if the registry is down or a lockfile is missing.
+#
+# `build` is the job that would have caught the deployment failure. `apps/api`
+# and `apps/worker` compile against `packages/db`, which imports a Prisma client
+# that only exists after `prisma generate` — so a clean checkout fails to build.
+# Running the real install-and-build here means that surfaces in a pull request
+# rather than in production.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+# Cancel superseded runs on the same ref; no value in building a commit that has
+# already been replaced.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (no install required)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Type stripping requires >= 22.6. A host that silently picks Node 20
+          # fails every source-run script with ERR_UNKNOWN_FILE_EXTENSION.
+          node-version: '22'
+
+      - name: Link zero-dependency workspaces
+        # packages/imaging imports @artisan-forge/render as a bare specifier, so
+        # it needs the workspace symlinks that npm install would normally create.
+        # Creating them directly keeps this job registry-free.
+        run: npm run link:workspaces
+
+      - name: Domain assertions (73)
+        run: npm run test:core
+
+      - name: PDF rendering and date arithmetic (123)
+        run: npm run render
+
+      - name: Instruction cover sheet and PDF links (20)
+        run: npm run cover
+
+      - name: Listing images and Etsy crop safety (24)
+        run: npm run images -- --size 800
+
+      - name: Catalogue plan and cost model
+        run: npm run catalog
+
+      - name: Catalogue CSV is valid and titles are unique
+        run: |
+          npm run csv
+          python3 - <<'PY'
+          import csv
+          from collections import Counter
+          with open('data/out/catalogue.csv', newline='', encoding='utf-8') as f:
+              rows = list(csv.DictReader(f))
+          assert rows, 'CSV is empty'
+          titles = [r['title'] for r in rows]
+          dupes = {t: c for t, c in Counter(titles).items() if c > 1}
+          over = [t for t in titles if len(t) > 140]
+          bad_tags = [r for r in rows if len(r['tags'].split('|')) > 13]
+          long_tag = [t for r in rows for t in r['tags'].split('|') if len(t) > 20]
+          failed = [r for r in rows if r['validation_ok'] != 'yes']
+          assert not dupes, f'duplicate titles (Etsy de-indexing risk): {list(dupes)[:3]}'
+          assert not over, f'{len(over)} titles exceed 140 chars'
+          assert not bad_tags, f'{len(bad_tags)} rows exceed 13 tags'
+          assert not long_tag, f'{len(long_tag)} tags exceed 20 chars'
+          assert not failed, f'{len(failed)} rows fail Etsy pre-flight'
+          print(f'OK: {len(rows)} rows, {len(set(titles))} unique Etsy-legal titles')
+          PY
+
+      - name: Typecheck the zero-dependency packages
+        run: |
+          npm i -g typescript@5 --no-audit --no-fund
+          # packages/db is excluded on purpose: it cannot be typechecked before
+          # `prisma generate`, which the build job handles.
+          tsc -b packages/core packages/render packages/imaging
+
+  build:
+    name: Install and build everything
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Warn if no lockfile is committed
+        # Without a lockfile `npm ci` cannot run, most hosts default to it, and
+        # builds are not reproducible. Warn rather than fail so this job still
+        # reports the real build result.
+        run: |
+          if [ ! -f package-lock.json ]; then
+            echo "::warning title=No lockfile::package-lock.json is not committed. Hosts that run 'npm ci' will fail, and builds are not reproducible. Run 'npm install' locally and commit the lockfile."
+          fi
+
+      - name: Install
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Generate the Prisma client
+        # The root postinstall already attempts this; running it explicitly makes
+        # a generation failure legible instead of surfacing later as a missing
+        # module during tsc.
+        run: npm run db:generate
+
+      - name: Build in dependency order
+        run: npm run build
+
+      - name: Confirm the deployable entry points exist
+        run: |
+          for f in apps/api/dist/index.js apps/worker/dist/index.js; do
+            test -f "$f" || { echo "::error::Missing build output: $f"; exit 1; }
+          done
+          echo "API and worker entry points built."
+
+      - name: Build the web app
+        run: npm run build:web
+        env:
+          # Next.js prerenders pages that call the API. Without a reachable URL
+          # those fetches fail, and the pages are written to degrade to an
+          # "API unreachable" state rather than fail the build.
+          API_PUBLIC_URL: http://127.0.0.1:4000

@@ -4,7 +4,19 @@
 
 import { buildServer } from './server.ts';
 
-const port = Number(process.env.API_PORT ?? 4000);
+/**
+ * Port resolution, in precedence order.
+ *
+ * `PORT` comes first because that is what Railway, Render, Fly, Heroku and most
+ * other hosts inject, and they route external traffic to it. Reading only
+ * `API_PORT` meant the service bound 4000 while the host forwarded to something
+ * else — the process starts, the log looks healthy, and every healthcheck fails.
+ * That is a worse failure than not starting at all, because nothing in the output
+ * says what is wrong.
+ */
+const port = Number(process.env.PORT ?? process.env.API_PORT ?? 4000);
+// 0.0.0.0 rather than localhost: a container-internal bind is unreachable from
+// the host's proxy.
 const host = process.env.API_HOST ?? '0.0.0.0';
 
 const app = await buildServer();

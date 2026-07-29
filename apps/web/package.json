@@ -4,9 +4,9 @@
   "private": true,
   "description": "Next.js 15 dashboard: opportunity explorer, batch planner, live pipeline monitor.",
   "scripts": {
-    "dev": "next dev --turbopack -p ${WEB_PORT:-3000}",
+    "dev": "next dev --turbopack -p ${PORT:-${WEB_PORT:-3000}}",
     "build": "next build",
-    "start": "next start -p ${WEB_PORT:-3000}",
+    "start": "next start -H 0.0.0.0 -p ${PORT:-${WEB_PORT:-3000}}",
     "lint": "next lint",
     "clean": "rm -rf .next"
   },

@@ -15,8 +15,14 @@ to ship two listings whose titles are more than 82% similar.
 
 ## Try it in 30 seconds, with no setup
 
-The intelligence engine is dependency-free and runs directly on Node 20+ type
-stripping. No install, no database, no API keys:
+The intelligence engine is dependency-free and runs directly on Node 22.6+ type
+stripping. No database, no API keys, and no registry access — just link the
+workspaces first, which `npm install` also does:
+
+```bash
+npm run link:workspaces
+```
+
 
 ```bash
 # Score competitors, mine tag economics, detect niches

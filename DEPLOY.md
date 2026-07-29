@@ -65,6 +65,33 @@ Requires Postgres and Redis alongside.
 
 ---
 
+## Fix this first, whichever option you pick
+
+**There is no `package-lock.json` committed.** That is likely a bigger cause of
+the failed builds than Prisma was:
+
+- `npm ci` cannot run at all without a lockfile, and most hosts default to it.
+- Even where `npm install` is used, builds are not reproducible — a transitive
+  dependency can change under you between two deploys of the same commit.
+
+I cannot generate it here (this environment has no npm registry access). On your
+machine:
+
+```bash
+npm install
+git add package-lock.json
+git commit -m "chore: commit lockfile for reproducible installs"
+```
+
+Two other things were guaranteed to break and are now fixed in code:
+
+| Problem | Fix |
+| --- | --- |
+| Nothing read `$PORT`, which is what hosts inject and route traffic to. The API bound 4000 while the proxy forwarded elsewhere — process starts, log looks healthy, every healthcheck fails | `PORT` now takes precedence over `API_PORT` / `WEB_PORT`; web binds `0.0.0.0` |
+| No Node version pinned, so the host chose its own. Type stripping needs >= 22.6, and on Node 20 every source-run script dies with `ERR_UNKNOWN_FILE_EXTENSION` | `.nvmrc` and `engines: >=22.6.0` |
+
+---
+
 ## Option B: making the builds pass
 
 The root `package.json` now has:
@@ -150,9 +177,15 @@ scene plates. On ephemeral storage the plates are regenerated every deploy, whic
 turns a $0.40 one-time cost into $0.40 per deploy. Mount a volume, or point
 `ARTIFACTS_DIR` at object storage.
 
-**`packages/db` cannot be typechecked without generating first.** If you add a
-CI typecheck step, run `npm run db:generate` before it. The other four packages
-are dependency-free and check standalone via `npm run typecheck`.
+**`packages/db` cannot be typechecked without generating first.** Run
+`npm run db:generate` before any typecheck step. The other four packages are
+dependency-free.
+
+**CI now catches all of this before deploy.** `.github/workflows/ci.yml` has two
+jobs. `verify` needs no registry at all — it links the workspaces directly and runs
+all 240 assertions plus the catalogue CSV gate in seconds. `build` does the real
+install, generates Prisma, builds in dependency order, and asserts the deployable
+entry points exist. That second job is the one that would have caught this.
 
 ---
 
