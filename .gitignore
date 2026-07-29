@@ -28,10 +28,11 @@ coverage/
 .grafana-data/
 .pgdata/
 
-# Local typecheck harness (stands in for uninstallable @types/node)
+# Local scratch: typecheck harness and deployment simulations.
 .typecheck/
+.sim/
+.dockersim/
 
 # Encrypted OAuth tokens — never commit, even encrypted
 data/.tokens.json
 .tokens.json
-.dockersim/
