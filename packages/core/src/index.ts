@@ -92,6 +92,26 @@ export {
 
 export { synthesizeSeo, type SynthesizeOptions } from './seo/synthesize.ts';
 
+// Catalogue expansion, scheduling and economics
+export {
+  estimateCost,
+  estimateRateLimits,
+  expandCatalog,
+  scheduleCatalog,
+  type CatalogAxes,
+  type CatalogFile,
+  type CatalogResult,
+  type CatalogSku,
+  type CostModel,
+  type CostModelInput,
+  type ProductTypeSpec,
+  type RateLimitModel,
+  type Schedule,
+  type ScheduleOptions,
+  type ScheduledDay,
+  type ThemeSpec,
+} from './catalog.ts';
+
 // Blueprints + batch planning
 export {
   CANVA_IMAGE_FIELDS,

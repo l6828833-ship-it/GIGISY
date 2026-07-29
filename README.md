@@ -25,6 +25,13 @@ npm run analyze -- data/samples/competitors.sample.json
 # Turn that into N complete, Etsy-validated listing plans
 npm run plan -- --count 3 --prompt "2026 minimalist calendar, watercolour floral cover"
 
+# Plan a 200-listing catalogue with real cost and rate-limit numbers,
+# and render the first 3 SKUs to prove the files cost nothing
+npm run catalog -- --render 3
+
+# Generate print-ready PDFs and verify them (123 checks)
+npm run render
+
 # 73 assertions covering Etsy's rules and every regression found against real data
 npm run test:core
 ```
@@ -77,6 +84,130 @@ was one of the bugs caught by running against this data.
 
 ---
 
+## Reaching hundreds of products
+
+Two things block this, and both are solved in code rather than worked around.
+
+### You do not need Canva Enterprise
+
+Brand Template Autofill — the API that fills text and image fields in a template
+— is gated behind **Canva Enterprise**. Most sellers have Pro. Building the
+pipeline on Autofill would mean most people cannot use it at all.
+
+So Canva is no longer on the critical path. `packages/render` generates the
+sellable PDF directly as vectors:
+
+```
+npm run render
+  ok    1 Jan 2026 is a Thursday
+  ok    all 24 month grids are structurally correct
+  ok    Feb 2028 has 29 days
+  ok    weekly-planner declares 53 page(s)
+  ok    monthly-calendar: all 28 xref offsets resolve to their objects
+  123/123 checks passed
+```
+
+For a calendar this is genuinely *better* than a design-tool export: exact date
+arithmetic, correct leap years, any paper size, any year, print-ready at any
+scale, and no font embedding because the standard PDF Type1 fonts are guaranteed
+present in every reader.
+
+Canva is now an **optional enhancement**. `detectAutofillSupport()` probes the
+account once at startup and picks a strategy:
+
+| Plan | Strategy | What the buyer gets |
+| --- | --- | --- |
+| Enterprise | `autofill` | Brand Template with individually editable text fields |
+| **Pro** | `design-from-asset` | A real, openable, shareable Canva design wrapping the render |
+| None | stage reports `BLOCKED` | The print-ready PDFs, which are the actual product |
+
+The Pro tradeoff, stated honestly: the asset is placed as an image, so text on it
+is not individually editable the way a Brand Template's fields are. For products
+whose value is the *layout* — calendars, planners — that is usually fine, because
+buyers edit around the grid rather than retyping dates. For products whose value
+is personalising specific text fields, Autofill is genuinely better and
+Enterprise is the price of it.
+
+### The cost model is what actually blocks scale
+
+Ten AI images per listing at ~19c each is **$1.90 per listing**. For 200
+listings that is $380 before a single sale. That is the real reason "hundreds"
+fails, not the API.
+
+The fix is to pay for images **per style, not per product**. Three images per
+theme, composited across every SKU that uses that theme:
+
+```
+npm run catalog
+
+  Listings produced     200
+  PDF files to render   800
+  Total pages           14,400
+
+  AI images            $5.70   (3 per style x 10 styles, reused everywhere)
+  Vision analysis      $0.10   (5 calls, batch-level)
+  Listing copy         $6.00   (1 per listing)
+  Etsy listing fee    $40.00   ($0.20 x 200)
+  PDF rendering        $0.00   (vector-generated, not AI)
+  ------------------------------------------------------------
+  TOTAL               $51.80   = $0.26 per listing
+
+  Naive approach     $426.10   (10 AI images per listing)
+  You save           $374.30
+```
+
+Once image generation is amortised, **Etsy's own $0.20 listing fee becomes 77% of
+total spend** — which is the correct place for the dominant cost to sit.
+
+Rendering is measurably free: 800 PDFs is about 1.7 seconds of CPU.
+
+### How 200 distinct listings is not 200 duplicates
+
+Etsy's duplicate-listing policy exists to stop exactly the thing a naive
+generator does. `expandCatalog()` builds the catalogue as a matrix of genuinely
+different products:
+
+**SKU = product type x year x theme x orientation**
+
+```
+ 40 x Monthly Calendar                    12pp/file
+ 40 x Monthly Planner With Writing Space  12pp/file
+ 40 x Weekly Planner                      53pp/file
+ 40 x Academic Year Calendar              12pp/file
+ 20 x Year At A Glance Calendar            1pp/file   (portrait rejected: unreadable)
+ 20 x Undated Monthly Planner              1pp/file
+```
+
+Each axis changes what the buyer receives or how it looks on their wall, and each
+maps to different searches. The critical companion decision:
+
+> **Paper size and week start are files *inside* one listing, never separate
+> listings.**
+
+Your sample data states the winning pattern outright — one listing shipping "4
+PDF files: Letter/A4 x Sunday/Monday start". Splitting those into four listings
+would quadruple listing fees, quarter the reviews accumulating per listing, and
+read as duplicate spam. So 200 listings ship 800 files.
+
+### Publishing rate is limited by spam review, not the API
+
+```
+npm run catalog -- --per-day 15
+
+  One listing costs ~16 Etsy API requests (1 create + 10 images + 4 files + 1 activate).
+  Etsy's 10,000 request/day quota therefore caps you at ~625 listings/day.
+  That is not the real limit. 15/day is recommended.
+  200 listings at 15/day takes 14 days.
+```
+
+`scheduleCatalog()` spreads the catalogue across days **and interleaves product
+types**, so no single day publishes fifteen recolours of the same calendar — that
+pattern is the signature enforcement looks for. It warns when a day lacks spread.
+
+A suspension costs more than a two-week ramp.
+
+---
+
 ## Architecture
 
 ```
@@ -100,20 +231,22 @@ was one of the bugs caught by running against this data.
               ┌─────────────────▼──────────────────────────────────────────┐
               │  product worker — resumable stage pipeline                 │
               │                                                            │
-              │  research → vision → blueprint → imagegen → canva          │
-              │                                    → copy → assemble       │
-              │                                           → publish        │
+              │  research → vision → blueprint → render → imagegen        │
+              │                        → canva (optional) → copy           │
+              │                                → assemble → publish       │
               └──┬──────────┬──────────────┬──────────────┬────────────────┘
                  │          │              │              │
-          OpenAI gpt-image  OpenAI vision  Canva Connect  Etsy Open API v3
-                            GPT-4.1/Claude  Autofill       (draft → active)
+          local PDF render  OpenAI gpt-image  Canva Connect  Etsy Open API v3
+          ($0, no API)      OpenAI vision     (optional)     (draft → active)
+                            GPT-4.1/Claude
 ```
 
 ### Package layout
 
 | Path | Role | Runtime dependencies |
 | --- | --- | --- |
-| `packages/core` | Etsy constraints, scoring, tag economics, SEO synthesis, batch planning | **none** |
+| `packages/core` | Etsy constraints, scoring, tag economics, SEO synthesis, batch + catalogue planning, cost model | **none** |
+| `packages/render` | Print-ready vector PDF generation for calendars and planners | **none** |
 | `packages/connectors` | OpenAI, Canva, Etsy, Anthropic clients; OAuth PKCE; rate limiting | **none** (native `fetch` + `node:crypto`) |
 | `packages/db` | Prisma schema, encrypted token store, repositories | `@prisma/client` |
 | `apps/worker` | BullMQ workers, stage pipeline, Prometheus metrics | `bullmq`, `pino`, `prom-client` |
@@ -302,9 +435,15 @@ Being explicit so nothing here is mistaken for working:
 - **No scraper.** The platform consumes scrape output; it does not collect it.
 - **No authentication on the API.** It assumes a single trusted operator on
   localhost. Do not expose it without adding auth.
-- **The digital deliverable is the Canva export.** A real shop usually sells a PDF
-  containing clickable template links plus instructions; generating that
-  instruction PDF is not implemented.
+- **The instruction PDF is not implemented.** The deliverable is now a
+  vector-rendered calendar or planner PDF, which is a real sellable product. What
+  is missing is the one-page cover sheet with clickable Canva links and setup
+  steps that shops typically bundle alongside it.
+- **Mockup compositing is specified but not implemented.** The cost model assumes
+  three AI images per style are composited into ten Etsy image slots. The
+  compositing step itself (placing a render into a mockup frame) still needs an
+  image library such as `sharp`, so today `imagegen` generates per listing. Until
+  that lands, use fewer image slots or accept the higher per-listing cost.
 - **Cost figures are estimates** from a hand-maintained table in
   `apps/worker/src/metrics.ts`, not billing data.
 - **Momentum scores are provisional on first ingest.** Velocity needs two

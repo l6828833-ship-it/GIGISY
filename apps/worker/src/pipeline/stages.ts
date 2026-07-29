@@ -8,9 +8,10 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ETSY_LIMITS, resolveCanvaAutofill } from '@artisan-forge/core';
+import { ETSY_LIMITS } from '@artisan-forge/core';
 import { ConnectorError } from '@artisan-forge/connectors';
 import { checksum } from '@artisan-forge/db';
+import { render, renderListingFiles, themeById } from '@artisan-forge/render';
 import type { PipelineContext, StageDefinition } from './context.ts';
 import {
   COST_ESTIMATES,
@@ -267,17 +268,116 @@ const imagegen: StageDefinition<ImagegenOutput> = {
 
 /** ─────────────────────────── canva ─────────────────────────────────────── */
 
+export interface RenderOutput {
+  files: Array<{
+    filename: string;
+    path: string;
+    bytes: number;
+    pageCount: number;
+    description: string;
+  }>;
+  totalBytes: number;
+}
+
 export interface CanvaOutput {
   designId: string;
   editUrl?: string;
   exportUrls: string[];
   deliverablePath: string;
   datasetWarnings: string[];
+  /** Which path was taken: Enterprise Autofill or the Pro-compatible fallback. */
+  strategy: 'autofill' | 'design-from-asset';
 }
+
+/**
+ * Renders the digital deliverable locally.
+ *
+ * This stage exists to remove Canva from the critical path. It was originally a
+ * hard dependency, which meant no Canva Enterprise plan meant no product at all
+ * — and it also meant per-product API calls, which is what made hundreds of
+ * listings economically impossible.
+ *
+ * A vector-rendered PDF is free, instant, and for calendars and planners it is
+ * genuinely *better* than a design-tool export: exact date arithmetic, perfect
+ * print geometry, any paper size, any year. Canva is now an optional
+ * enhancement that adds an editable copy for buyers who want one.
+ */
+const renderStage: StageDefinition<RenderOutput> = {
+  name: 'render',
+  label: 'Render the print-ready files',
+  dependsOn: ['blueprint'],
+  async run(ctx) {
+    const spec = ctx.blueprint.deliverable;
+    if (!spec) {
+      throw new ConnectorError({
+        connector: 'http',
+        code: 'NO_DELIVERABLE_SPEC',
+        retryable: false,
+        message:
+          'Blueprint carries no deliverable spec, so there is nothing to render. ' +
+          'Catalogue-driven blueprints always include one.',
+      });
+    }
+
+    const files = renderListingFiles({
+      productType: spec.productType as Parameters<typeof render>[0]['productType'],
+      year: spec.year ?? new Date().getUTCFullYear() + 1,
+      theme: themeById(spec.themeId),
+      landscape: spec.orientation === 'landscape',
+      markHolidays: true,
+      footerText: spec.footerText,
+    });
+
+    const written: RenderOutput['files'] = [];
+    for (const file of files) {
+      const path = join(ctx.artifactsDir, file.filename);
+      await writeFile(path, file.bytes);
+      await ctx.repos.products.saveAsset({
+        productId: ctx.productId,
+        kind: 'DIGITAL_FILE',
+        path,
+        mimeType: 'application/pdf',
+        bytes: file.bytes.byteLength,
+        checksum: checksum(file.bytes),
+      });
+      written.push({
+        filename: file.filename,
+        path,
+        bytes: file.bytes.byteLength,
+        pageCount: file.pageCount,
+        description: file.description,
+      });
+    }
+
+    const totalBytes = written.reduce((sum, f) => sum + f.bytes, 0);
+    ctx.emit({
+      stage: 'render',
+      message:
+        `Rendered ${written.length} print-ready PDF(s), ` +
+        `${written.reduce((s, f) => s + f.pageCount, 0)} pages, ` +
+        `${(totalBytes / 1024 / 1024).toFixed(1)} MB — at zero API cost.`,
+    });
+
+    // Etsy caps digital files at 5 per listing and 20MB each.
+    const oversized = written.filter((f) => f.bytes > 20 * 1024 * 1024);
+    if (oversized.length > 0) {
+      throw new ConnectorError({
+        connector: 'etsy',
+        code: 'FILE_TOO_LARGE',
+        retryable: false,
+        message:
+          `${oversized.length} rendered file(s) exceed Etsy's 20MB per-file limit: ` +
+          oversized.map((f) => `${f.filename} (${(f.bytes / 1024 / 1024).toFixed(1)}MB)`).join(', '),
+      });
+    }
+
+    return { files: written, totalBytes };
+  },
+};
 
 const canva: StageDefinition<CanvaOutput> = {
   name: 'canva',
-  label: 'Build the Canva deliverable',
+  label: 'Build the Canva deliverable (optional)',
   requires: 'canvaAutofill',
   dependsOn: ['imagegen'],
   async run(ctx) {
@@ -301,9 +401,47 @@ const canva: StageDefinition<CanvaOutput> = {
       });
     }
 
-    ctx.emit({ stage: 'canva', message: `Uploading ${uploads.length} asset(s) and running Autofill…` });
+    // Decide the strategy before spending a call. A Canva Pro account cannot
+    // use Brand Template Autofill, and discovering that via a mid-run 403 would
+    // fail a listing that the Pro path could have completed.
+    const support = await ctx.clients.canva.detectAutofillSupport();
+    ctx.log('info', `Canva strategy: ${support.strategy} — ${support.reason}`);
 
-    const result = await ctx.clients.canva.buildDeliverable(ctx.blueprint, uploads);
+    let result: {
+      design: { id: string; editUrl?: string };
+      exportUrls: string[];
+      datasetWarnings: string[];
+    };
+
+    if (support.strategy === 'autofill') {
+      ctx.emit({ stage: 'canva', message: `Uploading ${uploads.length} asset(s) and running Autofill…` });
+      result = await ctx.clients.canva.buildDeliverable(ctx.blueprint, uploads);
+    } else {
+      // Pro path: wrap the hero render in a design so the buyer still gets an
+      // editable Canva copy, without needing Enterprise.
+      ctx.emit({
+        stage: 'canva',
+        message: `Autofill unavailable (${support.reason}) — using the Canva Pro design-from-asset path.`,
+      });
+      const hero = uploads[0];
+      if (!hero) {
+        throw new ConnectorError({
+          connector: 'canva', code: 'NO_ASSET_TO_WRAP', retryable: false,
+          message: 'No generated image available to wrap in a Canva design.',
+        });
+      }
+      const pro = await ctx.clients.canva.buildDeliverableFromRender(
+        ctx.blueprint.seo.title,
+        { name: hero.name, data: hero.data, mimeType: hero.mimeType },
+        ctx.blueprint.canva.exportFormat,
+      );
+      result = {
+        design: pro.design,
+        exportUrls: pro.exportUrls,
+        datasetWarnings: [support.reason],
+      };
+    }
+
     for (const w of result.datasetWarnings) ctx.log('warn', `Canva: ${w}`);
 
     // Download the export so the Etsy stage has real bytes to upload; Canva's
@@ -350,6 +488,7 @@ const canva: StageDefinition<CanvaOutput> = {
       exportUrls: result.exportUrls,
       deliverablePath,
       datasetWarnings: result.datasetWarnings,
+      strategy: support.strategy,
     };
   },
 };
@@ -463,7 +602,8 @@ const assemble: StageDefinition<AssembleOutput> = {
     if (imageCount === 0) errors.push('No images available to upload.');
     if (fileCount === 0) {
       warnings.push(
-        'No digital file available. Etsy cannot activate a download listing without one, so it will stay a draft.',
+        'No digital file available. Etsy cannot activate a download listing without one, so it will ' +
+        'stay a draft. The render stage should have produced these — check whether it was skipped.',
       );
     }
 
@@ -556,6 +696,9 @@ export const STAGES: StageDefinition[] = [
   research as StageDefinition,
   vision as StageDefinition,
   blueprint as StageDefinition,
+  // Render before imagegen: the sellable file is produced locally and for free,
+  // so a listing is viable even if image generation is blocked or fails.
+  renderStage as StageDefinition,
   imagegen as StageDefinition,
   canva as StageDefinition,
   copy as StageDefinition,

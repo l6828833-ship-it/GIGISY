@@ -2,6 +2,7 @@
   "name": "artisan-forge",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Artisan Forge - AI-Powered Digital Product Automation Factory",
   "workspaces": [
     "packages/*",
@@ -13,8 +14,11 @@
   "scripts": {
     "analyze": "node --experimental-strip-types scripts/analyze.ts",
     "plan": "node --experimental-strip-types scripts/plan-batch.ts",
+    "catalog": "node --experimental-strip-types scripts/catalog.ts",
+    "render": "node --experimental-strip-types scripts/render-sample.ts",
     "test:core": "node --experimental-strip-types scripts/test-core.ts",
-    "typecheck": "tsc -b packages/core packages/connectors",
+    "test:render": "node --experimental-strip-types scripts/render-sample.ts",
+    "typecheck": "tsc -b packages/core packages/connectors packages/render",
     "dev": "npm run dev --workspaces --if-present",
     "dev:api": "npm run dev -w @artisan-forge/api",
     "dev:worker": "npm run dev -w @artisan-forge/worker",

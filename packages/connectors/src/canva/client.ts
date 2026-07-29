@@ -379,6 +379,144 @@ export class CanvaClient {
     return { urls, format };
   }
 
+  /** ── Canva Pro path (no Enterprise plan required) ─────────────────────── */
+
+  /**
+   * Creates a design from an uploaded asset.
+   *
+   * This is the escape hatch from the Enterprise requirement. Brand Template
+   * Autofill — `POST /v1/autofills` — is gated behind Canva Enterprise, which
+   * most sellers do not have. But `POST /v1/designs` with an `asset_id` is
+   * available on every paid tier, and it is enough for the two things that
+   * actually matter commercially:
+   *
+   *   · The buyer receives a real Canva design they can open and edit.
+   *   · You get a shareable edit URL to put in the delivery PDF, which is the
+   *     mechanism the entire "editable Canva template" niche runs on.
+   *
+   * The tradeoff is honest and worth stating: the asset is placed as an image,
+   * so text on it is not individually editable the way a Brand Template's text
+   * fields are. For products whose value is the *layout* — calendars, planners —
+   * that is usually fine, because the buyer edits around the grid rather than
+   * retyping the dates. For products whose value is personalising specific text
+   * fields, Autofill is genuinely better and Enterprise is the price of it.
+   */
+  async createDesignFromAsset(
+    assetId: string,
+    title: string,
+    opts: { width?: number; height?: number } = {},
+  ): Promise<CanvaDesign> {
+    const body: Record<string, unknown> = {
+      asset_id: assetId,
+      title: title.slice(0, 255),
+    };
+    // Omitting the design type lets Canva size the design to the asset, which
+    // is what we want for a full-page render.
+    if (opts.width && opts.height) {
+      body.design_type = {
+        type: 'custom',
+        width: Math.round(opts.width),
+        height: Math.round(opts.height),
+      };
+    }
+
+    const res = await requestJson<{ design?: CanvaDesign }>(
+      `${this.config.canva.baseUrl}/designs`,
+      {
+        method: 'POST',
+        headers: { ...(await this.authHeaders()), 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        connector: 'canva',
+        operation: 'createDesignFromAsset',
+        timeoutMs: 60_000,
+        rateLimiter: this.limiter,
+      },
+    );
+
+    if (!res.design?.id) {
+      throw new ConnectorError({
+        connector: 'canva',
+        code: 'DESIGN_NOT_CREATED',
+        retryable: true,
+        message: 'Creating a design from the asset returned no design id.',
+        details: res,
+      });
+    }
+    return res.design;
+  }
+
+  /**
+   * Probes whether this account can use Brand Template Autofill.
+   *
+   * Called once at startup so the pipeline can pick a strategy instead of
+   * failing mid-run on a 403. A Pro account gets the Pro path automatically
+   * rather than an error telling it to upgrade.
+   */
+  async detectAutofillSupport(): Promise<{
+    supported: boolean;
+    reason: string;
+    strategy: 'autofill' | 'design-from-asset';
+  }> {
+    if (!this.config.canva.defaultBrandTemplateId) {
+      return {
+        supported: false,
+        strategy: 'design-from-asset',
+        reason:
+          'No CANVA_DEFAULT_BRAND_TEMPLATE_ID configured. Using the Pro-compatible ' +
+          'design-from-asset path.',
+      };
+    }
+    try {
+      await this.getBrandTemplateDataset(this.config.canva.defaultBrandTemplateId);
+      return {
+        supported: true,
+        strategy: 'autofill',
+        reason: 'Brand Template accessible — Autofill available (Canva Enterprise).',
+      };
+    } catch (err) {
+      const status = err instanceof ConnectorError ? err.status : undefined;
+      // 403 is the signature of a non-Enterprise plan; 404 means the template
+      // id is wrong. Both mean "do not attempt Autofill".
+      const planLimited = status === 403 || status === 401;
+      return {
+        supported: false,
+        strategy: 'design-from-asset',
+        reason: planLimited
+          ? 'Brand Template Autofill requires a Canva Enterprise plan. Falling back to ' +
+            'the design-from-asset path, which works on Canva Pro.'
+          : `Could not read the Brand Template (${err instanceof Error ? err.message : String(err)}). ` +
+            'Falling back to the design-from-asset path.',
+      };
+    }
+  }
+
+  /**
+   * Canva Pro deliverable: upload the rendered page, wrap it in a design,
+   * export it.
+   *
+   * Used when `detectAutofillSupport()` reports `design-from-asset`.
+   */
+  async buildDeliverableFromRender(
+    title: string,
+    rendered: { name: string; data: Uint8Array; mimeType?: string },
+    exportFormat: 'pdf' | 'png' | 'jpg' = 'pdf',
+  ): Promise<{ design: CanvaDesign; exportUrls: string[]; assetId: string }> {
+    requireAll('canva', {
+      CANVA_CLIENT_ID: this.config.canva.clientId,
+      CANVA_CLIENT_SECRET: this.config.canva.clientSecret,
+    });
+
+    const asset = await this.uploadAsset(
+      rendered.name,
+      rendered.data,
+      rendered.mimeType ?? 'image/png',
+    );
+    const design = await this.createDesignFromAsset(asset.id, title);
+    const exported = await this.exportDesign(design.id, exportFormat);
+
+    return { design, exportUrls: exported.urls, assetId: asset.id };
+  }
+
   /** ── Orchestrated convenience path ─────────────────────────────────────── */
 
   /**

@@ -346,9 +346,28 @@ export type CanvaAutofillField =
   | { type: 'image'; asset_id: string }
   | { type: 'chart'; chart_data: unknown };
 
+/**
+ * What the buyer actually downloads.
+ *
+ * Present on catalogue-driven blueprints. This is what lets the pipeline produce
+ * a sellable file with no external API call at all — the difference between ten
+ * products and hundreds.
+ */
+export interface DeliverableSpec {
+  productType: string;
+  themeId: string;
+  orientation: 'portrait' | 'landscape';
+  /** Null for undated products. */
+  year: number | null;
+  /** Optional shop name rendered in the page footer. */
+  footerText?: string;
+}
+
 export interface ProductBlueprint {
   /** Deterministic id derived from the brief + cluster, for idempotency. */
   blueprintId: string;
+  /** Set when the blueprint came from catalogue expansion. */
+  deliverable?: DeliverableSpec;
   brief: ProductBrief;
   clusterId: string | null;
   clusterLabel: string | null;
@@ -467,6 +486,8 @@ export type PipelineStage =
   | 'research'
   | 'vision'
   | 'blueprint'
+  /** Local, free, vector PDF generation. Replaced Canva as the critical path. */
+  | 'render'
   | 'imagegen'
   | 'canva'
   | 'copy'

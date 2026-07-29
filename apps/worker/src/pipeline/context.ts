@@ -97,6 +97,7 @@ export const STAGE_ORDER: StageName[] = [
   'research',
   'vision',
   'blueprint',
+  'render',
   'imagegen',
   'canva',
   'copy',
