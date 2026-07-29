@@ -38,8 +38,12 @@ const stateSecret =
 
 let persistence: FileTokenPersistence;
 try {
+  // Same resolution order as the publisher, so a token written here is found
+  // there. See the note in scripts/publish.ts.
+  const dataDir =
+    process.env.RAILWAY_VOLUME_MOUNT_PATH ?? process.env.DATA_DIR ?? 'data';
   persistence = new FileTokenPersistence(
-    process.env.TOKEN_FILE ?? 'data/.tokens.json',
+    process.env.TOKEN_FILE ?? `${dataDir}/.tokens.json`,
   );
 } catch (err) {
   console.error(`\n  ${err instanceof Error ? err.message : String(err)}\n`);

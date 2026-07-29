@@ -21,7 +21,7 @@
  */
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   disambiguateTitles,
   estimateCost,
@@ -60,15 +60,25 @@ const years = (flag('years', '2026,2027') ?? '').split(',').map(Number).filter(N
 const dryRun = has('dry-run') || !has('live');
 const imageSize = Number(flag('image-size', '2000'));
 const csvPath = flag('csv');
-const OUT = flag('out', 'data/out/publish')!;
-// Configurable because it must live on the persistent volume. It resolves to
-// /app/data/out/ledger.json under the container's WORKDIR by default, but
-// relying on that coincidence would break the moment WORKDIR changed — and the
-// failure mode is silent republishing of every SKU.
-const LEDGER = process.env.LEDGER_FILE ?? join('data/out', 'ledger.json');
+
+/**
+ * Directory holding everything that must survive between runs.
+ *
+ * `RAILWAY_VOLUME_MOUNT_PATH` is checked first because Railway sets it
+ * automatically to wherever the volume is actually mounted. Hardcoding a path
+ * instead is the classic way to build a cron job that appears to work while
+ * silently losing state: the writes succeed, they just land on the container
+ * filesystem rather than the volume, so the ledger is empty next run and every
+ * SKU republishes.
+ */
+const DATA_DIR =
+  process.env.RAILWAY_VOLUME_MOUNT_PATH ?? process.env.DATA_DIR ?? 'data';
+
+const OUT = flag('out', join(DATA_DIR, 'out', 'publish'))!;
+const LEDGER = process.env.LEDGER_FILE ?? join(DATA_DIR, 'ledger.json');
 
 mkdirSync(OUT, { recursive: true });
-mkdirSync('data/out', { recursive: true });
+mkdirSync(dirname(LEDGER), { recursive: true });
 
 /** ─────────────────── Ledger ────────────────────────────────────────────── */
 
@@ -275,6 +285,17 @@ console.log(`  Remaining        ${pending.length}`);
 console.log(`  This run         ${batch.length}`);
 console.log(`  Mode             ${dryRun ? 'DRY RUN — nothing sent to Etsy' : 'LIVE — listings will be created'}`);
 console.log(`  SEO source       ${corpus ? `competitor corpus (${corpus.corpusSize} listings)` : 'seed keywords only (ingest competitors for better SEO)'}`);
+// Printed every run because a wrong path is invisible otherwise: the job
+// succeeds, writes nothing durable, and republishes everything tomorrow.
+console.log(`  Data dir         ${DATA_DIR}${process.env.RAILWAY_VOLUME_MOUNT_PATH ? '  (from RAILWAY_VOLUME_MOUNT_PATH)' : ''}`);
+console.log(`  Ledger           ${LEDGER}${existsSync(LEDGER) ? '' : '  (new — no prior runs found here)'}`);
+if (!process.env.RAILWAY_VOLUME_MOUNT_PATH && !process.env.DATA_DIR && !dryRun) {
+  console.log(
+    `  WARNING          Neither RAILWAY_VOLUME_MOUNT_PATH nor DATA_DIR is set, so state\n` +
+    `                   is being written to "./data". If this is a container without a\n` +
+    `                   mounted volume, every SKU will republish on the next run.`,
+  );
+}
 
 if (batch.length === 0) {
   console.log('\n  Nothing left to publish. The catalogue is complete.\n');
@@ -297,7 +318,9 @@ if (!dryRun) {
   // something that needs the API and a database alongside it.
   let persistence: FileTokenPersistence;
   try {
-    persistence = new FileTokenPersistence(process.env.TOKEN_FILE ?? 'data/.tokens.json');
+    persistence = new FileTokenPersistence(
+      process.env.TOKEN_FILE ?? join(DATA_DIR, '.tokens.json'),
+    );
   } catch (err) {
     console.error(`\n  ${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(1);

@@ -58,38 +58,77 @@ Keep `web` only if you want the dashboard. It is read-only and calls the API, so
 with the API deleted it will report "API unreachable" — accurate, but useless.
 Delete it too.
 
-### Deploy it
+### Deploy it on Railway
 
-A `Dockerfile` is included and builds offline — no registry, no install step.
+A `Dockerfile` and `railway.json` are included. The Dockerfile builds offline — no
+registry access, no install step.
 
-```bash
-docker build -t artisan-forge .
-docker run --rm \
-  -v artisan-forge-data:/app/data \
-  -e ENCRYPTION_KEY=... \
-  -e ETSY_KEYSTRING=... -e ETSY_SHARED_SECRET=... -e ETSY_SHOP_ID=... \
-  -e OPENAI_API_KEY=... \
-  -e LISTINGS_PER_RUN=15 \
-  -e DRY_RUN=false \
-  artisan-forge
+**1. Create one service** from this repo. Railway reads `railway.json`, so the
+builder and cron schedule are already set:
+
+```json
+{
+  "build": { "builder": "DOCKERFILE", "dockerfilePath": "Dockerfile" },
+  "deploy": { "cronSchedule": "0 14 * * *", "restartPolicyType": "NEVER", "numReplicas": 1 }
+}
 ```
 
-On your host: create **one** service from this Dockerfile, attach a volume at
-`/app/data`, and give it a daily schedule. On Railway that is a cron service; on
-Render a Cron Job; on Fly a scheduled machine; on any box, `crontab`.
+`restartPolicyType: NEVER` matters more than it looks. Railway runs the start
+command on schedule and expects the process to exit. With `ALWAYS`, it relaunches
+immediately after each run and publishes the next batch, and the next — burning
+through the whole catalogue in an afternoon and triggering exactly the spam review
+the ramp schedule exists to avoid.
 
-### The volume is not optional
+**2. Attach a volume.** Service → Settings → Volumes → mount at `/app/data`.
 
-`/app/data` holds three things that must survive between runs:
+Railway sets `RAILWAY_VOLUME_MOUNT_PATH` automatically and the publisher reads it,
+so any mount path works. Every run logs the resolved paths:
 
-| Path | Loses what if ephemeral |
-| --- | --- |
-| `.tokens.json` | The encrypted refresh token — you re-authorise every run |
-| `ledger.json` | The record of what is published — **every SKU republishes** |
-| `artifacts/_plates` | The shared scene plates — the $0.40 one-time cost becomes $0.40 per run |
+```
+  Data dir         /app/data  (from RAILWAY_VOLUME_MOUNT_PATH)
+  Ledger           /app/data/ledger.json
+```
 
-The ledger is the important one. It is what makes a rerun safe, and losing it
-means duplicate listings rather than a clean retry.
+If `Data dir` shows `data` rather than your mount path, the volume is not attached
+and **state is being written to the container filesystem**. The run will look
+successful and republish everything tomorrow, so check this line on the first run.
+
+**3. Set variables** (Service → Variables):
+
+```
+ENCRYPTION_KEY=          # openssl rand -hex 32 — same value every run
+ETSY_KEYSTRING=
+ETSY_SHARED_SECRET=
+ETSY_SHOP_ID=
+OPENAI_API_KEY=          # only for the 3 shared scene plates
+LISTINGS_PER_RUN=15
+DRY_RUN=true             # flip to false once a dry run looks right
+```
+
+**4. Authorise once**, from your machine, then copy the token onto the volume:
+
+```bash
+npm run auth etsy                     # writes data/.tokens.json
+railway volume mount --path /app/data # or use the dashboard
+```
+
+The token file is encrypted with `ENCRYPTION_KEY`, so that value must be identical
+locally and on Railway or the job cannot decrypt it. There is no way to run the
+loopback OAuth flow inside a cron container, which is why this step is manual.
+
+### Two Railway specifics worth knowing
+
+**`VOLUME` in a Dockerfile is rejected.** Railway errors with *"docker VOLUME at
+Line N is not supported, use Railway Volumes"*, because it provisions mounts from
+service settings. The instruction has been removed; it was redundant anyway, since
+`docker run -v` and every other host mount a path regardless.
+
+**The image runs as root, on purpose.** Railway mounts volumes root-owned, so a
+non-root process gets `EACCES` on its first write — surfacing as a failed cron run
+with a permissions error and nothing pointing at the volume. The container is
+single-tenant running one scheduled task, so the isolation a non-root user would
+add is marginal against that. The Dockerfile has the commented-out lines if your
+host mounts volumes differently.
 
 ### First run, in order
 

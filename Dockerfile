@@ -50,14 +50,20 @@ COPY scripts                 scripts
 # marks in its seo_source column rather than failing silently.
 COPY data/samples            data/samples
 
-# Persistent state lives here. Declared so a host that auto-provisions volumes
-# picks the right path.
-VOLUME ["/app/data"]
+# No VOLUME instruction on purpose.
+#
+# Railway rejects it at build time ("docker VOLUME is not supported, use Railway
+# Volumes") because it provisions and mounts volumes itself from service settings.
+# Declaring it here is also redundant everywhere else: `docker run -v` and every
+# other host mount a path regardless of whether the image declares it.
+#
+# Mount your volume at /app/data. The publisher auto-detects Railway's
+# RAILWAY_VOLUME_MOUNT_PATH, so any mount path works without extra configuration.
 
+# DATA_DIR drives every stateful path. The publisher prefers
+# RAILWAY_VOLUME_MOUNT_PATH when present, so this is the fallback for other hosts.
 ENV NODE_ENV=production \
-    ARTIFACTS_DIR=/app/data/artifacts \
-    TOKEN_FILE=/app/data/.tokens.json \
-    LEDGER_FILE=/app/data/ledger.json \
+    DATA_DIR=/app/data \
     LISTINGS_PER_RUN=15 \
     # Safe by default. Publishing to a live shop must be a deliberate act, never
     # something that happens because a variable went unset.
@@ -68,10 +74,19 @@ ENV NODE_ENV=production \
 RUN node --experimental-strip-types --conditions development \
       -e "if (!process.version.match(/^v(2[2-9]|[3-9]\d)/)) { throw new Error('Node 22.6+ required, got ' + process.version); } console.log('runtime ok:', process.version)"
 
-# Non-root. The volume must be writable by this user.
-RUN addgroup -S forge && adduser -S forge -G forge \
- && mkdir -p /app/data && chown -R forge:forge /app
-USER forge
+RUN mkdir -p /app/data
+
+# Deliberately running as root.
+#
+# Railway (and several other hosts) mount volumes owned by root, so a non-root
+# process gets EACCES on its first write — which surfaces as a failed cron run
+# with a permissions error rather than anything pointing at the volume. The
+# container is single-tenant and runs one scheduled task, so the isolation a
+# non-root user would add is marginal against that failure mode.
+#
+# If your host mounts volumes with a writable non-root owner, add:
+#   RUN addgroup -S forge && adduser -S forge -G forge && chown -R forge:forge /app
+#   USER forge
 
 # One run publishes today's batch and exits, which is what a scheduler wants.
 # Override with `--dry-run` to inspect, or `--csv path` to export the plan.
