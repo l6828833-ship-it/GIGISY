@@ -181,6 +181,11 @@ turns a $0.40 one-time cost into $0.40 per deploy. Mount a volume, or point
 `npm run db:generate` before any typecheck step. The other four packages are
 dependency-free.
 
+**The `development` export condition is source-run only.** Packages resolve to
+`src/index.ts` under `--conditions development` and to `dist/index.js` otherwise,
+so nothing in a deployed build depends on it. Do not add that flag to a production
+start command.
+
 **CI now catches all of this before deploy.** `.github/workflows/ci.yml` has two
 jobs. `verify` needs no registry at all — it links the workspaces directly and runs
 all 240 assertions plus the catalogue CSV gate in seconds. `build` does the real

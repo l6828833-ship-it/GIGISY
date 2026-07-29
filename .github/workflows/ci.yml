@@ -85,12 +85,10 @@ jobs:
           print(f'OK: {len(rows)} rows, {len(set(titles))} unique Etsy-legal titles')
           PY
 
-      - name: Typecheck the zero-dependency packages
-        run: |
-          npm i -g typescript@5 --no-audit --no-fund
-          # packages/db is excluded on purpose: it cannot be typechecked before
-          # `prisma generate`, which the build job handles.
-          tsc -b packages/core packages/render packages/imaging
+      # No typecheck here on purpose. These packages compile against Node's
+      # built-in types (Buffer, node:zlib), which requires @types/node — and
+      # installing that would need the registry, defeating this job's whole
+      # point. Typechecking runs in `build`, where node_modules exists.
 
   build:
     name: Install and build everything
@@ -126,6 +124,12 @@ jobs:
         # a generation failure legible instead of surfacing later as a missing
         # module during tsc.
         run: npm run db:generate
+
+      - name: Typecheck
+        # Runs here rather than in `verify` because the zero-dependency packages
+        # still reference Node's built-in types, so @types/node must be installed.
+        # packages/db is covered by the full build below, after generation.
+        run: npx tsc -b packages/core packages/render packages/imaging packages/connectors
 
       - name: Build in dependency order
         run: npm run build
