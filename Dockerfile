@@ -62,7 +62,17 @@ COPY data/samples            data/samples
 
 # DATA_DIR drives every stateful path. The publisher prefers
 # RAILWAY_VOLUME_MOUNT_PATH when present, so this is the fallback for other hosts.
+# RUN_MODE=server is the default because it is what makes a Railway public domain
+# work. A pure cron container has no HTTP listener, so attaching a domain to it
+# yields "Application failed to respond" — the service is behaving correctly and
+# the URL simply points at nothing. Server mode answers health checks, serves a
+# status page, and schedules the batch internally.
+#
+# Set RUN_MODE=cron for Railway's cron schedule or any external scheduler; the
+# process then publishes once and exits.
 ENV NODE_ENV=production \
+    RUN_MODE=server \
+    PUBLISH_AT_UTC=14:00 \
     DATA_DIR=/app/data \
     LISTINGS_PER_RUN=15 \
     # Safe by default. Publishing to a live shop must be a deliberate act, never
@@ -88,6 +98,13 @@ RUN mkdir -p /app/data
 #   RUN addgroup -S forge && adduser -S forge -G forge && chown -R forge:forge /app
 #   USER forge
 
-# One run publishes today's batch and exits, which is what a scheduler wants.
-# Override with `--dry-run` to inspect, or `--csv path` to export the plan.
-CMD ["sh", "-c", "node --experimental-strip-types --conditions development scripts/publish.ts --count ${LISTINGS_PER_RUN} $([ \"$DRY_RUN\" = \"false\" ] && echo --live || echo --dry-run)"]
+EXPOSE 3000
+
+# server: long-running, answers health checks, schedules the batch itself.
+# cron:   publishes one batch and exits, for an external scheduler.
+CMD ["sh", "-c", "if [ \"$RUN_MODE\" = \"cron\" ]; then \
+  node --experimental-strip-types --conditions development scripts/publish.ts \
+    --count ${LISTINGS_PER_RUN} $([ \"$DRY_RUN\" = \"false\" ] && echo --live || echo --dry-run); \
+else \
+  node --experimental-strip-types --conditions development scripts/serve.ts; \
+fi"]

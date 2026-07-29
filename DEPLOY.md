@@ -58,63 +58,92 @@ Keep `web` only if you want the dashboard. It is read-only and calls the API, so
 with the API deleted it will report "API unreachable" — accurate, but useless.
 Delete it too.
 
-### Deploy it on Railway
+### "Application failed to respond" — what that actually means
 
-A `Dockerfile` and `railway.json` are included. The Dockerfile builds offline — no
-registry access, no install step.
+If the build succeeded and visiting the generated URL shows that error, nothing is
+broken. Railway sent an HTTP request and no server answered, because a cron
+container has no listener. It publishes and exits. The URL points at nothing.
 
-**1. Create one service** from this repo. Railway reads `railway.json`, so the
-builder and cron schedule are already set:
+There are two shapes this can take. Pick one.
+
+### Option 1 — server mode (default; makes the URL work)
+
+One always-on service that answers health checks, serves a status page, and runs
+the batch on its own daily timer. This is the default `RUN_MODE`, so a redeploy of
+the current `Dockerfile` will just work with a public domain attached.
+
+```
+GET  /health   liveness probe (trivial by design — never touches the volume)
+GET  /         status page: published counts, next run, resolved paths, warnings
+GET  /status   the same as JSON
+POST /run      trigger a batch now — requires ?token=$TRIGGER_TOKEN
+```
+
+The batch runs in a **child process**. Rendering fifteen listings is roughly two
+minutes of CPU-bound work, and doing that on the event loop would stall every
+health check for the duration — Railway would decide the service was dead and
+restart it mid-batch. Verified: health returns 200 throughout a run.
+
+Variables:
+
+```
+PUBLISH_AT_UTC=14:00     # daily run time
+LISTINGS_PER_RUN=15
+DRY_RUN=true             # flip to false when a dry run looks right
+TRIGGER_TOKEN=           # optional; enables POST /run
+```
+
+`railway.json` is already set up for this: `healthcheckPath: /health`,
+`restartPolicyType: ON_FAILURE`, no cron schedule.
+
+### Option 2 — true cron mode (cheapest)
+
+Publishes one batch and exits. Nothing runs between batches.
+
+Set `RUN_MODE=cron`, then in `railway.json`:
 
 ```json
-{
-  "build": { "builder": "DOCKERFILE", "dockerfilePath": "Dockerfile" },
-  "deploy": { "cronSchedule": "0 14 * * *", "restartPolicyType": "NEVER", "numReplicas": 1 }
+"deploy": {
+  "cronSchedule": "0 14 * * *",
+  "restartPolicyType": "NEVER",
+  "numReplicas": 1
 }
 ```
 
-`restartPolicyType: NEVER` matters more than it looks. Railway runs the start
-command on schedule and expects the process to exit. With `ALWAYS`, it relaunches
-immediately after each run and publishes the next batch, and the next — burning
-through the whole catalogue in an afternoon and triggering exactly the spam review
-the ramp schedule exists to avoid.
+Remove `healthcheckPath` and **do not attach a public domain** — there is nothing
+to serve, and attaching one reproduces exactly the error above.
 
-**2. Attach a volume.** Service → Settings → Volumes → mount at `/app/data`.
+`restartPolicyType: NEVER` is the field that matters here. Railway expects a cron
+service to exit; with `ALWAYS` it relaunches immediately after each run and
+publishes the next batch, and the next, burning the whole catalogue in an afternoon
+and triggering the spam review the ramp schedule exists to prevent.
 
-Railway sets `RAILWAY_VOLUME_MOUNT_PATH` automatically and the publisher reads it,
-so any mount path works. Every run logs the resolved paths:
+### Either way: attach a volume
 
-```
-  Data dir         /app/data  (from RAILWAY_VOLUME_MOUNT_PATH)
-  Ledger           /app/data/ledger.json
-```
+Service → Settings → Volumes → mount at `/app/data`.
 
-If `Data dir` shows `data` rather than your mount path, the volume is not attached
-and **state is being written to the container filesystem**. The run will look
-successful and republish everything tomorrow, so check this line on the first run.
-
-**3. Set variables** (Service → Variables):
+Railway sets `RAILWAY_VOLUME_MOUNT_PATH` and both modes read it, so any mount path
+works. The status page shows what was resolved:
 
 ```
-ENCRYPTION_KEY=          # openssl rand -hex 32 — same value every run
-ETSY_KEYSTRING=
-ETSY_SHARED_SECRET=
-ETSY_SHOP_ID=
-OPENAI_API_KEY=          # only for the 3 shared scene plates
-LISTINGS_PER_RUN=15
-DRY_RUN=true             # flip to false once a dry run looks right
+Data directory   /app/data
+Resolved from    RAILWAY_VOLUME_MOUNT_PATH
 ```
 
-**4. Authorise once**, from your machine, then copy the token onto the volume:
+If `Resolved from` says `default (no volume)`, state is going to the container
+filesystem. Runs will appear to succeed and republish everything after a redeploy.
+The status page raises this as a warning rather than leaving you to notice.
+
+### Authorise once, from your machine
 
 ```bash
-npm run auth etsy                     # writes data/.tokens.json
-railway volume mount --path /app/data # or use the dashboard
+npm run auth etsy      # writes data/.tokens.json, encrypted
 ```
 
-The token file is encrypted with `ENCRYPTION_KEY`, so that value must be identical
-locally and on Railway or the job cannot decrypt it. There is no way to run the
-loopback OAuth flow inside a cron container, which is why this step is manual.
+Then copy that file onto the volume. `ENCRYPTION_KEY` must be byte-identical
+locally and on Railway or the job cannot decrypt it. There is no way to run a
+loopback OAuth flow inside a container, which is why this step is manual. Until the
+token is present, live runs refuse up front and the status page says so.
 
 ### Two Railway specifics worth knowing
 

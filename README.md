@@ -283,7 +283,9 @@ refreshes from it indefinitely. That is what removes the API service and the
 database from this path — previously the only persistent token store was Postgres,
 so publishing live meant deploying three services to hold one refresh token.
 
-**Deploying it: one scheduled job, not three services.** A `Dockerfile` is
+**Deploying it: one service, not three.** It runs a status page on `/` and
+schedules the batch itself, so a public URL works and you can see what published.
+Set `RUN_MODE=cron` for a pure scheduled container instead. A `Dockerfile` is
 included that builds offline with no install step — ~670KB of source on the base
 image. Attach a volume at `/app/data` and give it a daily schedule. See
 [DEPLOY.md](./DEPLOY.md).
