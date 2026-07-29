@@ -31,6 +31,7 @@ import {
 const argv = process.argv.slice(2);
 const provider = argv.find((a) => !a.startsWith('--'));
 const showStatus = argv.includes('--status');
+const showRefresh = argv.includes('--show-refresh-token');
 
 const config = loadConfig();
 const stateSecret =
@@ -52,6 +53,26 @@ try {
 
 /** ─────────────────── Status ────────────────────────────────────────────── */
 
+/**
+ * Prints the stored refresh token for pasting into a host's variables.
+ *
+ * Deliberately explicit rather than part of --status: this writes a live
+ * credential to the terminal, which lands in scrollback and shell history, so it
+ * should only ever happen because someone asked for it by name.
+ */
+if (showRefresh) {
+  const which = (provider ?? 'etsy') as 'etsy' | 'canva';
+  const tokens = await persistence.load(which);
+  if (!tokens?.refreshToken) {
+    console.error(`\n  No stored ${which} refresh token. Run "npm run auth ${which}" first.\n`);
+    process.exit(1);
+  }
+  console.log(`\n  ${which.toUpperCase()}_REFRESH_TOKEN=${tokens.refreshToken}\n`);
+  console.log(`  Paste that into your host's variables. It is a bootstrap only —`);
+  console.log(`  once seeded, refreshed tokens are written to the volume instead.\n`);
+  process.exit(0);
+}
+
 if (showStatus || !provider) {
   const status = persistence.status();
   console.log(`\n  Token file: ${persistence.filePath}`);
@@ -69,7 +90,10 @@ if (showStatus || !provider) {
     console.log('');
   }
   if (!provider) {
-    console.log('  Usage: npm run auth etsy | npm run auth canva\n');
+    console.log('  Usage:');
+    console.log('    npm run auth etsy                        authorise');
+    console.log('    npm run auth -- --status                 show what is stored');
+    console.log('    npm run auth etsy --show-refresh-token   print the value for your host\n');
   }
   process.exit(0);
 }

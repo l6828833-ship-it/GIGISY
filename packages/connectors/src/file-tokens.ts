@@ -98,6 +98,40 @@ export class FileTokenPersistence implements TokenPersistence {
     }
   }
 
+  /**
+   * Seeds the store from an environment variable when no token file exists.
+   *
+   * Getting a token file onto a container volume is genuinely awkward — it means
+   * `railway ssh`, or a one-off container, or committing an encrypted secret. A
+   * refresh token is a single opaque string, so pasting it into the platform's
+   * variables is both easier and safer than moving a file around.
+   *
+   * The seeded token is written to the volume on first use, and every subsequent
+   * refresh updates the file rather than the variable. So the variable is a
+   * bootstrap, not the source of truth — which matters because a provider that
+   * rotates refresh tokens would otherwise leave the variable stale and the next
+   * cold start would fail with a spent token.
+   */
+  async seedFromEnv(
+    connector: ConnectorName,
+    refreshToken: string | undefined,
+  ): Promise<'seeded' | 'already-present' | 'no-token'> {
+    if (!refreshToken?.trim()) return 'no-token';
+    const existing = await this.load(connector);
+    if (existing?.refreshToken) return 'already-present';
+
+    await this.save(connector, {
+      // No access token yet. Setting expiry in the past forces the token store to
+      // refresh immediately, which exchanges the seed for a live pair and proves
+      // the credential works at startup rather than at publish time.
+      accessToken: '',
+      refreshToken: refreshToken.trim(),
+      expiresAt: 0,
+      tokenType: 'Bearer',
+    });
+    return 'seeded';
+  }
+
   async load(connector: ConnectorName): Promise<OAuthTokens | null> {
     const record = this.read().records[connector];
     if (!record) return null;

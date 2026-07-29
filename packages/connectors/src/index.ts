@@ -53,6 +53,17 @@ export {
 
 export { FileTokenPersistence } from './file-tokens.ts';
 
+export {
+  describeSource,
+  inspectStorage,
+  onRailway,
+  resolveDataDir,
+  type BootRecord,
+  type PersistenceVerdict,
+  type StorageReport,
+  type StorageSource,
+} from './volume.ts';
+
 export { OpenAIImageClient, type GeneratedImage } from './openai/images.ts';
 
 export {

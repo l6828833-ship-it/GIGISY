@@ -134,16 +134,43 @@ If `Resolved from` says `default (no volume)`, state is going to the container
 filesystem. Runs will appear to succeed and republish everything after a redeploy.
 The status page raises this as a warning rather than leaving you to notice.
 
-### Authorise once, from your machine
+### Authorise once, via a variable
+
+No file copying. Authorise locally, print the refresh token, paste it into Railway:
 
 ```bash
-npm run auth etsy      # writes data/.tokens.json, encrypted
+npm run auth etsy                        # opens the consent screen
+npm run auth etsy --show-refresh-token   # prints ETSY_REFRESH_TOKEN=...
 ```
 
-Then copy that file onto the volume. `ENCRYPTION_KEY` must be byte-identical
-locally and on Railway or the job cannot decrypt it. There is no way to run a
-loopback OAuth flow inside a container, which is why this step is manual. Until the
-token is present, live runs refuse up front and the status page says so.
+Set that as `ETSY_REFRESH_TOKEN` in the service variables. On first boot the
+service seeds its encrypted token store from it, exchanges it for a live pair, and
+writes the result to the volume. **The variable is a bootstrap, not the source of
+truth** — every later refresh updates the volume file, so a rotated token cannot
+leave the variable stale and break a cold start.
+
+`ENCRYPTION_KEY` must still be set, and must not change between deploys, or the
+stored token cannot be decrypted.
+
+Getting a token *file* onto a volume needs `railway ssh` or a throwaway container.
+A refresh token is one opaque string, so a variable is both easier and less
+error-prone.
+
+### How to tell whether the volume is really working
+
+The status page proves it rather than guessing:
+
+```
+Volume attached   yes
+Persistence       confirmed across 3 boots since 2026-07-29T14:02:11.904Z
+```
+
+`Persistence` is the line that matters, and it is the only real evidence. On the
+first boot it reads `unproven` — redeploy once and look again. If it still says
+first boot, the directory is not persisting no matter what the other rows claim.
+
+Environment variables describe intent; a marker file written on one boot and read
+on the next describes reality.
 
 ### Two Railway specifics worth knowing
 

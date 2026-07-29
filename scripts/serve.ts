@@ -24,9 +24,16 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import {
+  FileTokenPersistence,
+  describeSource,
+  inspectStorage,
+} from '../packages/connectors/src/index.ts';
 
-const DATA_DIR =
-  process.env.RAILWAY_VOLUME_MOUNT_PATH ?? process.env.DATA_DIR ?? 'data';
+// Inspects and records a boot marker, so persistence is proven rather than
+// inferred from environment variables. See packages/connectors/src/volume.ts.
+const storage = inspectStorage();
+const DATA_DIR = storage.dataDir;
 const LEDGER = process.env.LEDGER_FILE ?? join(DATA_DIR, 'ledger.json');
 const TOKEN_FILE = process.env.TOKEN_FILE ?? join(DATA_DIR, '.tokens.json');
 
@@ -187,20 +194,14 @@ const escape = (s: string): string =>
 
 function statusPayload() {
   const ledger = readLedger();
-  const volumeMounted = !!process.env.RAILWAY_VOLUME_MOUNT_PATH || !!process.env.DATA_DIR;
-  const warnings: string[] = [];
+  // Storage warnings come from the real inspection, not from guessing at env vars.
+  const warnings: string[] = [...storage.warnings];
 
-  if (!volumeMounted) {
-    warnings.push(
-      'No volume detected. State is being written to the container filesystem, so ' +
-      'every SKU will republish after a redeploy. Mount a volume and the path is ' +
-      'picked up automatically.',
-    );
-  }
   if (!existsSync(TOKEN_FILE)) {
     warnings.push(
-      `No token file at ${TOKEN_FILE}. Live publishing will refuse until you run ` +
-      '"npm run auth etsy" locally and copy the token onto the volume.',
+      `Etsy is not authorised. Set ETSY_REFRESH_TOKEN in this service's variables ` +
+      `(get it with "npm run auth etsy" then "npm run auth -- --show-refresh-token"), ` +
+      `or place a token file at ${TOKEN_FILE}.`,
     );
   }
   if (!DRY_RUN && !existsSync(TOKEN_FILE)) {
@@ -212,9 +213,15 @@ function statusPayload() {
     mode: DRY_RUN ? 'dry-run' : 'live',
     listingsPerRun: LISTINGS_PER_RUN,
     dataDir: DATA_DIR,
-    dataDirSource: process.env.RAILWAY_VOLUME_MOUNT_PATH
-      ? 'RAILWAY_VOLUME_MOUNT_PATH'
-      : process.env.DATA_DIR ? 'DATA_DIR' : 'default (no volume)',
+    dataDirSource: describeSource(storage.source),
+    storage: {
+      platformMounted: storage.platformMounted,
+      onRailway: storage.onRailway,
+      writable: storage.writable,
+      persistence: storage.persistence,
+      boots: storage.boot?.boots ?? 0,
+      firstBootAt: storage.boot?.firstBootAt ?? null,
+    },
     ledgerPath: LEDGER,
     published: ledger,
     nextRunAt: nextRunAt().toISOString(),
@@ -281,6 +288,14 @@ ${row('Mode', s.mode === 'live' ? 'LIVE — creates real listings' : 'dry run �
 <table>
 ${row('Data directory', s.dataDir)}
 ${row('Resolved from', s.dataDirSource)}
+${row('Volume attached', s.storage.platformMounted ? 'yes' : 'NO')}
+${row('Writable', s.storage.writable ? 'yes' : 'NO')}
+${row('Persistence', {
+  confirmed: `confirmed across ${s.storage.boots} boots since ${s.storage.firstBootAt ?? '?'}`,
+  unverified: 'unproven — redeploy once and check this again',
+  ephemeral: 'EPHEMERAL — data from an earlier boot is gone',
+  unwritable: 'UNWRITABLE',
+}[s.storage.persistence])}
 ${row('Ledger', s.ledgerPath)}
 </table>
 
@@ -347,11 +362,33 @@ const server = createServer((req, res) => {
 
 // 0.0.0.0, not localhost: a container-internal bind is unreachable from the
 // host's proxy, which presents as "Application failed to respond".
-server.listen(PORT, '0.0.0.0', () => {
+/**
+ * Bootstraps the token store from ETSY_REFRESH_TOKEN if no token file exists.
+ *
+ * Runs before the scheduler is armed so a scheduled run never starts against an
+ * unauthorised store.
+ */
+async function seedTokens(): Promise<void> {
+  if (!process.env.ENCRYPTION_KEY) return;
+  try {
+    const store = new FileTokenPersistence(TOKEN_FILE);
+    const result = await store.seedFromEnv('etsy', process.env.ETSY_REFRESH_TOKEN);
+    if (result === 'seeded') {
+      console.log('[auth] seeded the Etsy token from ETSY_REFRESH_TOKEN');
+    }
+  } catch (err) {
+    console.error(`[auth] could not seed the token: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+server.listen(PORT, '0.0.0.0', async () => {
+  await seedTokens();
   const s = statusPayload();
   console.log(`Artisan Forge status server on :${PORT}`);
   console.log(`  mode          ${s.mode}`);
-  console.log(`  data dir      ${s.dataDir} (from ${s.dataDirSource})`);
+  console.log(`  data dir      ${s.dataDir}`);
+  console.log(`  resolved from ${s.dataDirSource}`);
+  console.log(`  persistence   ${s.storage.persistence} (boot ${s.storage.boots})`);
   console.log(`  published     ${s.published.exists ? s.published.total : 0} in ledger`);
   console.log(`  next run      ${s.nextRunAt}`);
   for (const w of s.warnings) console.log(`  WARNING       ${w}`);

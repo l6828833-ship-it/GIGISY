@@ -75,6 +75,11 @@ ENV NODE_ENV=production \
     PUBLISH_AT_UTC=14:00 \
     DATA_DIR=/app/data \
     LISTINGS_PER_RUN=15 \
+    # ETSY_REFRESH_TOKEN seeds the token store on first boot, so no file needs to
+    # be copied onto the volume. Get the value with:
+    #   npm run auth etsy && npm run auth etsy --show-refresh-token
+    # It is a bootstrap only: refreshed tokens are written to the volume after.
+    ETSY_REFRESH_TOKEN= \
     # Safe by default. Publishing to a live shop must be a deliberate act, never
     # something that happens because a variable went unset.
     DRY_RUN=true
