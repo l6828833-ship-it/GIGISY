@@ -22,6 +22,16 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/**
+ * Environment shape, written out rather than using `NodeJS.ProcessEnv`.
+ *
+ * That namespace is a global contributed by @types/node, so referencing it makes
+ * this module unusable anywhere those types are not loaded — and it buys nothing
+ * over the structural type it resolves to. Spelling it out also lets callers pass
+ * a plain object in tests without constructing a fake process.
+ */
+export type EnvLike = Record<string, string | undefined>;
+
 export type StorageSource =
   | 'railway-volume'
   | 'explicit-data-dir'
@@ -67,13 +77,13 @@ const MARKER = '.forge-boot.json';
  * only alarming when the platform *could* have mounted one — locally, writing to
  * `./data` is correct and should not produce a warning.
  */
-export function onRailway(env: NodeJS.ProcessEnv = process.env): boolean {
+export function onRailway(env: EnvLike = process.env): boolean {
   return Object.keys(env).some((k) => k.startsWith('RAILWAY_'));
 }
 
 /** Resolves the state directory and records where the value came from. */
 export function resolveDataDir(
-  env: NodeJS.ProcessEnv = process.env,
+  env: EnvLike = process.env,
 ): { dataDir: string; source: StorageSource } {
   if (env.RAILWAY_VOLUME_MOUNT_PATH) {
     return { dataDir: env.RAILWAY_VOLUME_MOUNT_PATH, source: 'railway-volume' };
@@ -140,7 +150,7 @@ function touchBootMarker(dataDir: string): {
  * false for a local one-off, so the warnings stay relevant to the situation.
  */
 export function inspectStorage(
-  options: { expectPersistence?: boolean; env?: NodeJS.ProcessEnv } = {},
+  options: { expectPersistence?: boolean; env?: EnvLike } = {},
 ): StorageReport {
   const env = options.env ?? process.env;
   const { dataDir, source } = resolveDataDir(env);

@@ -59,6 +59,7 @@ export {
   onRailway,
   resolveDataDir,
   type BootRecord,
+  type EnvLike,
   type PersistenceVerdict,
   type StorageReport,
   type StorageSource,

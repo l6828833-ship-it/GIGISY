@@ -254,7 +254,9 @@ const server = createServer((req, res) => {
   })();
 });
 
-server.on('error', (err: NodeJS.ErrnoException) => {
+// `code` rather than NodeJS.ErrnoException, so this does not depend on the
+// @types/node global namespace.
+server.on('error', (err: Error & { code?: string }) => {
   if (err.code === 'EADDRINUSE') {
     console.error(
       `\n  Port ${port} is already in use — most likely the API service is running.` +
