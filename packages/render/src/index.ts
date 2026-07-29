@@ -46,6 +46,14 @@ export {
 export { THEMES, themeById, themeIds, type Theme } from './themes.ts';
 
 export {
+  linksForFiles,
+  renderCoverSheet,
+  type CoverSheetOptions,
+  type CoverSheetResult,
+  type TemplateLink,
+} from './instructions.ts';
+
+export {
   productLabel,
   render,
   renderListingFiles,

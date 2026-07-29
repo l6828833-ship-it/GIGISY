@@ -42,6 +42,20 @@ export {
 export { drawParagraph, drawText, drawTextCentered } from './draw.ts';
 
 export {
+  ETSY_CROP_RATIOS,
+  SAFE_FRACTION,
+  annotateCropGuides,
+  applyCrop,
+  checkCropSafety,
+  cropRect,
+  measureInk,
+  safeZone,
+  type CropSafetyReport,
+  type InkCoverage,
+  type SafeZone,
+} from './safe-zone.ts';
+
+export {
   pageDimensions,
   renderMonthPage,
   renderRepresentativePage,

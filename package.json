@@ -29,7 +29,10 @@
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down",
     "images": "node --experimental-strip-types scripts/images.ts",
-    "test:images": "node --experimental-strip-types scripts/images.ts --size 800"
+    "test:images": "node --experimental-strip-types scripts/images.ts --size 800",
+    "cover": "node --experimental-strip-types scripts/cover-sheet.ts",
+    "publish": "node --experimental-strip-types scripts/publish.ts",
+    "csv": "node --experimental-strip-types scripts/publish.ts --csv data/out/catalogue.csv"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

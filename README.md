@@ -185,14 +185,14 @@ npm run catalog
   Listings produced     200
   PDF files to render   800
 
-  AI images            $0.57   (3 shared scene plates, once for the whole catalogue)
+  AI images            $0.40   (3 shared scene plates, once for the whole catalogue)
   Vision analysis      $0.10   (5 calls, batch-level)
   Listing copy         $6.00   (1 per listing)
   Etsy listing fee    $40.00   ($0.20 x 200)
   PDF rendering        $0.00   (vector-generated, not AI)
   Listing images       $0.00   (7/10 slots pure geometry, 3/10 use the plates)
   ------------------------------------------------------------
-  TOTAL               $46.67   = $0.23 per listing
+  TOTAL               $46.50   = $0.23 per listing
 
   Naive approach     $426.10   (10 AI images per listing)
   You save           $379.43
@@ -249,6 +249,105 @@ types**, so no single day publishes fifteen recolours of the same calendar — t
 pattern is the signature enforcement looks for. It warns when a day lacks spread.
 
 A suspension costs more than a two-week ramp.
+
+---
+
+## The lean path: no database, no queue, no web app
+
+You were right that the full platform is heavier than a one-operator shop needs.
+For 15 listings a day the whole job is: pick the next N SKUs, render their files
+and images, push them to Etsy, remember what you did. That is a cron job and a
+JSON file.
+
+```bash
+npm run csv                          # plan 200 SKUs -> data/out/catalogue.csv
+npm run publish -- --count 3         # dry run: renders everything, touches nothing
+npm run publish -- --count 15 --live # today's batch
+```
+
+State lives in `data/out/ledger.json` — the only thing you need to back up. It
+makes the command idempotent: a SKU already published is never published twice,
+so re-running after a crash is safe.
+
+The queue, database and dashboard earn their place when several people share a
+shop, when you want live monitoring, or when a batch fails halfway and needs
+operator intervention. Until then, the four scripts above are the entire system.
+
+Every package except `packages/db` runs directly on Node's type stripping, so
+there is no build step in this path at all.
+
+### The CSV
+
+200 rows, RFC-4180 quoted, verified to round-trip through a standard parser:
+
+| column | note |
+| --- | --- |
+| `sku_id` | deterministic hash; the ledger key |
+| `publish_date` | from the ramp schedule, ≤15/day, ≥3 product types per day |
+| `title` / `title_length` | guaranteed unique and ≤140 chars |
+| `tags` | pipe-separated so the field survives CSV parsing |
+| `seo_source` | `corpus` or `seed-keywords`, so weak SEO is visible not silent |
+| `validation_ok` | Etsy pre-flight result per row |
+
+---
+
+## The cover sheet: the page buyers open first
+
+`npm run cover`
+
+This is the highest-leverage single page in the product, and the corpus says so
+outright: *"Instant Download PDF with clickable Canva template links +
+step-by-step instructions (page 1)"*.
+
+Getting it right required real PDF link annotations — `/Annots` with a `/URI`
+action — because a page of URLs the buyer must retype is the top support burden
+in this niche. Verified by parsing the emitted PDF back through the xref table and
+confirming each annotation resolves to a Link object with a positive-area rect:
+
+```
+  ok    PDF declares link annotations
+  ok    each annotation carries a URI action
+  ok    every rect has positive area
+  ok    rects do not overlap (each row is its own target)
+  20/20 checks passed
+```
+
+The whole row is the click target, not just the label — buyers routinely miss
+plain blue text in a PDF. It also answers the four refund questions (Canva Pro?
+why do my colours differ? can I reuse it? can I resell it?) and states the licence
+plainly. Every question answered here is a message you do not receive.
+
+The cover sheet takes the fifth of Etsy's five digital file slots and is named to
+sort first.
+
+---
+
+## Etsy crops your images three different ways
+
+`npm run images` now verifies this.
+
+Etsy displays listing images at **4:3, 3:4 and 1:1** depending on whether the
+buyer is in mobile browse, desktop search, or your shop page. There is no correct
+ratio to design for — there is only the region that survives every crop, which for
+a square image is the central **75%**.
+
+```
+  hero             comp.  96%   4:3 96%  3:4 100%  1:1 100%
+  colourways       comp.  81%   4:3 81%  3:4 100%  1:1 100%
+  typography       bleed  62%   4:3 69%  3:4  89%  1:1 100%
+  ok    every slot survives all three Etsy crops with content intact
+  ok    the 1:1 crop retains 100% (metric sanity check)
+```
+
+Slots declare their composition. `composed` images have discrete elements that
+must all survive, so their content concentrates centrally. `full-bleed` images are
+one continuous surface and crop gracefully by definition — a magnified calendar
+that loses a third of its frame is still a magnified calendar. Holding those to the
+same bar flags correct output as broken.
+
+Sources: [Etsy image requirements](https://help.etsy.com/hc/en-us/articles/115015663347-What-Are-the-Requirements-for-Listing-Photos-),
+[multi-ratio cropping behaviour](https://www.designkit.com/blog/etsy-listing-photo-size-guide).
+Content was rephrased for compliance with licensing restrictions.
 
 ---
 
@@ -481,10 +580,17 @@ Being explicit so nothing here is mistaken for working:
 - **No scraper.** The platform consumes scrape output; it does not collect it.
 - **No authentication on the API.** It assumes a single trusted operator on
   localhost. Do not expose it without adding auth.
-- **The instruction PDF is not implemented.** The deliverable is now a
-  vector-rendered calendar or planner PDF, which is a real sellable product. What
-  is missing is the one-page cover sheet with clickable Canva links and setup
-  steps that shops typically bundle alongside it.
+- **Canva share links must be supplied per file.** The cover sheet renders real
+  clickable links, but it cannot invent the URLs — pass `templateUrls` mapping
+  filename to share link. Without them the sheet renders as print-only rather
+  than advertising links that go nowhere.
+- **The lean publisher's token store is in-memory.** It cannot refresh an Etsy
+  token across runs, so authorise via the API once, or swap in a file-backed
+  `TokenPersistence`.
+- **SEO quality scales with corpus size.** With the bundled 2-listing sample,
+  generated titles contain visible keyword soup (`"2026 boho, boho neutral, pages
+  minimalist"`). That is the synthesiser working correctly on almost no data. The
+  CSV's `seo_source` column marks these rows, and 25+ competitors fixes it.
 - **Scene plates must be supplied once before slots 2, 4 and 10 appear.** Until
   then a listing ships seven images instead of ten, which is a deliberate
   degradation: a synthesised "desk" drawn from rectangles looks worse than having

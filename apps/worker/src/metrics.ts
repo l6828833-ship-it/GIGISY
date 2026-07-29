@@ -148,16 +148,31 @@ export function recordAttempt(info: {
 }
 
 /**
- * Rough cost model, in cents.
+ * Cost model, in cents.
  *
- * Deliberately approximate and centralised: provider prices change, and a
- * single wrong-by-30% number in one place is far more useful than no cost
- * visibility at all. Update these when your invoice says otherwise.
+ * Image figures are gpt-image-1.5 output pricing for 1024x1024 (low / medium /
+ * high), verified against OpenAI's published per-image token costs. Earlier
+ * versions of this table used a conservative flat 19c for every image, which
+ * overstated high-quality generation by ~40% and medium by ~5x — and since the
+ * whole argument for the shared-plate architecture rests on these numbers, they
+ * are worth keeping honest.
+ *
+ * gpt-image-1-mini is roughly 4x cheaper again ($0.005 / $0.011 / $0.036) and is
+ * usually sufficient for a mockup scene plate, where the product is composited
+ * in afterwards and the plate only has to look like a plausible desk.
+ *
+ * Centralised on purpose: provider prices move, and one number to update beats
+ * hunting through call sites.
  */
 export const COST_ESTIMATES = {
-  imageHigh: 19,
-  imageMedium: 7,
-  imageLow: 2,
+  /** gpt-image-1.5, 1024x1024, high quality. */
+  imageHigh: 13,
+  /** gpt-image-1.5, 1024x1024, medium quality. */
+  imageMedium: 3,
+  /** gpt-image-1.5, 1024x1024, low quality. */
+  imageLow: 1,
+  /** gpt-image-1-mini, 1024x1024, high quality — fine for scene plates. */
+  imageMiniHigh: 4,
   visionAnalysis: 2,
   copyRefine: 3,
   canvaAutofill: 0,

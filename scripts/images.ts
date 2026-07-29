@@ -15,7 +15,12 @@ import { join } from 'node:path';
 import { themeById, renderListingFiles } from '../packages/render/src/index.ts';
 import {
   Canvas,
+  ETSY_CROP_RATIOS,
+  SAFE_FRACTION,
   SCENE_PLATE_PROMPTS,
+  annotateCropGuides,
+  applyCrop,
+  checkCropSafety,
   SLOT_PLAN,
   crc32,
   decodePng,
@@ -212,6 +217,63 @@ for (const slot of result.slots) {
   if (seen.size <= 3) blanks.push(`${slot.role} (${seen.size} distinct colours)`);
 }
 check('no slot is effectively blank', blanks.length === 0, blanks.join('; '));
+
+/** ─────────────────── Etsy crop safety ──────────────────────────────────── */
+
+console.log(h2('Etsy crop safety'));
+console.log(`  Etsy crops listing images to ${ETSY_CROP_RATIOS.map((r) => r.label).join(', ')}`);
+console.log(`  depending on the buyer's surface, so the guaranteed-visible region is`);
+console.log(`  the central ${Math.round(SAFE_FRACTION * 100)}% of a square image.\n`);
+
+const unsafe: string[] = [];
+for (const slot of result.slots) {
+  const decodedSlot = decodePng(slot.png);
+  const slotSpec = SLOT_PLAN.find((sp) => sp.slot === slot.slot)!;
+  const safety = checkCropSafety(decodedSlot, {
+    fullBleed: slotSpec.composition === 'full-bleed',
+  });
+  const detail = safety.crops
+    .map((c) => `${c.label} ${(c.retention * 100).toFixed(0)}%`)
+    .join('  ');
+  console.log(
+    `  ${slot.role.padEnd(16)} ${slotSpec.composition === 'full-bleed' ? 'bleed' : 'comp.'} ` +
+    `${(safety.safeZoneRetention * 100).toFixed(0).padStart(3)}%   ${detail}` +
+    (safety.safe ? '' : '   <-- content lost in a crop'),
+  );
+  if (!safety.safe) unsafe.push(`${slot.role}: ${safety.warnings[0]}`);
+}
+
+check('every slot survives all three Etsy crops with content intact',
+  unsafe.length === 0, unsafe.join('; '));
+
+// The hero specifically must keep its product inside the safe centre, because
+// slot 1 is the search thumbnail and is cropped on every surface.
+const heroSlot = result.slots.find((s) => s.role === 'hero')!;
+const heroDecoded = decodePng(heroSlot.png);
+const heroSafety = checkCropSafety(heroDecoded);
+check('hero keeps its content in the crop-safe centre',
+  heroSafety.safeZoneRetention > 0.9,
+  `only ${(heroSafety.safeZoneRetention * 100).toFixed(0)}% retained in the safe centre`);
+
+// A 1:1 crop of a square image removes nothing, so retention must be 1.0.
+// If this drifts, the metric itself is broken.
+const square = heroSafety.crops.find((c) => c.label === '1:1')!;
+check('the 1:1 crop retains 100% (metric sanity check)',
+  square.retention > 0.999, `got ${(square.retention * 100).toFixed(2)}%`);
+
+// Write out what Etsy would actually display, plus a guide overlay.
+for (const entry of ETSY_CROP_RATIOS) {
+  const cropped = applyCrop(heroDecoded, entry.ratio);
+  writeFileSync(
+    join(OUT, `crop-${entry.label.replace(':', 'x')}-hero.png`),
+    cropped.toPng({ stripAlpha: true }),
+  );
+}
+writeFileSync(
+  join(OUT, 'crop-guides-hero.png'),
+  annotateCropGuides(heroDecoded).toPng({ stripAlpha: true }),
+);
+console.log(`\n  Wrote the three crops Etsy would show, plus crop-guides-hero.png`);
 
 /** ─────────────────── Scene plates ───────────────────────────────────────── */
 

@@ -29,6 +29,7 @@ import {
   type WeekStart,
 } from './calendar.ts';
 import type { Theme } from './themes.ts';
+import { linksForFiles, renderCoverSheet } from './instructions.ts';
 
 export type ProductType =
   | 'monthly-calendar'
@@ -551,7 +552,16 @@ export function render(options: RenderOptions): RenderResult {
  * Etsy.
  */
 export function renderListingFiles(
-  base: Omit<RenderOptions, 'paper' | 'weekStart'>,
+  base: Omit<RenderOptions, 'paper' | 'weekStart'> & {
+    /**
+     * Filename -> Canva share link. When supplied, a clickable cover sheet is
+     * prepended as file 1 — the page the buyer actually opens first.
+     */
+    templateUrls?: Record<string, string>;
+    shopName?: string;
+    /** Include the cover sheet even with no links (print-only products). */
+    includeCoverSheet?: boolean;
+  },
 ): RenderResult[] {
   const files: RenderResult[] = [];
   const papers: PaperSize[] = ['LETTER', 'A4'];
@@ -565,6 +575,36 @@ export function renderListingFiles(
       files.push(render({ ...base, paper, weekStart }));
     }
   }
+
+  // Prepend the cover sheet.
+  //
+  // Etsy caps a listing at 5 digital files and we already use 4, so the cover
+  // sheet takes the fifth slot. It is named to sort first, because a buyer who
+  // opens a calendar page before the instructions is a buyer who has already
+  // missed the template links.
+  const wantsCover = base.includeCoverSheet ?? !!base.templateUrls;
+  if (wantsCover) {
+    const links = linksForFiles(
+      files.map((f) => ({ filename: f.filename, description: f.description })),
+      base.templateUrls ?? {},
+    );
+    const cover = renderCoverSheet({
+      productTitle: `${productLabel(base.productType)} ${base.year}`,
+      theme: base.theme,
+      paper: 'LETTER',
+      links,
+      includedFiles: files.map((f) => f.description),
+      shopName: base.shopName,
+      editable: links.length > 0,
+    });
+    files.unshift({
+      bytes: cover.bytes,
+      pageCount: 1,
+      filename: cover.filename,
+      description: `Start here — instructions${links.length > 0 ? ` and ${links.length} clickable template link(s)` : ''}`,
+    });
+  }
+
   return files;
 }
 

@@ -15,6 +15,14 @@ import { THEMES } from './themes.ts';
 export interface ProductSpec {
   id: ProductType;
   label: string;
+  /**
+   * Compact label for title disambiguation.
+   *
+   * "Monthly Planner With Writing Space" is accurate but 34 characters, which
+   * rarely fits once a title is already at 133. These short forms are also
+   * better copy: "2026 Calendar, ..., Ruled" reads like a real Etsy title.
+   */
+  shortLabel: string;
   dated: boolean;
   spansYears?: boolean;
   pagesPerFile: number;
@@ -32,6 +40,7 @@ export const PRODUCT_SPECS: ProductSpec[] = [
   {
     id: 'monthly-calendar',
     label: productLabel('monthly-calendar'),
+    shortLabel: 'Monthly',
     dated: true,
     pagesPerFile: 12,
     priceMultiplier: 1,
@@ -43,6 +52,7 @@ export const PRODUCT_SPECS: ProductSpec[] = [
   {
     id: 'monthly-planner-ruled',
     label: productLabel('monthly-planner-ruled'),
+    shortLabel: 'Ruled',
     dated: true,
     pagesPerFile: 12,
     priceMultiplier: 1.15,
@@ -54,6 +64,7 @@ export const PRODUCT_SPECS: ProductSpec[] = [
   {
     id: 'year-at-a-glance',
     label: productLabel('year-at-a-glance'),
+    shortLabel: 'Year Overview',
     dated: true,
     pagesPerFile: 1,
     priceMultiplier: 0.65,
@@ -68,6 +79,7 @@ export const PRODUCT_SPECS: ProductSpec[] = [
   {
     id: 'weekly-planner',
     label: productLabel('weekly-planner'),
+    shortLabel: 'Weekly',
     dated: true,
     pagesPerFile: 53,
     priceMultiplier: 1.6,
@@ -79,6 +91,7 @@ export const PRODUCT_SPECS: ProductSpec[] = [
   {
     id: 'academic-calendar',
     label: productLabel('academic-calendar'),
+    shortLabel: 'Academic',
     dated: true,
     spansYears: true,
     pagesPerFile: 12,
@@ -91,6 +104,7 @@ export const PRODUCT_SPECS: ProductSpec[] = [
   {
     id: 'undated-monthly',
     label: productLabel('undated-monthly'),
+    shortLabel: 'Undated',
     dated: false,
     pagesPerFile: 1,
     priceMultiplier: 0.75,
@@ -112,6 +126,7 @@ export const THEME_SPECS = THEMES.map((t) => ({
 export const PRODUCT_TYPE_SPECS = PRODUCT_SPECS.map((p) => ({
   id: p.id,
   label: p.label,
+  shortLabel: p.shortLabel,
   dated: p.dated,
   spansYears: p.spansYears,
   pagesPerFile: p.pagesPerFile,

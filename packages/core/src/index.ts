@@ -94,6 +94,7 @@ export { synthesizeSeo, type SynthesizeOptions } from './seo/synthesize.ts';
 
 // Catalogue expansion, scheduling and economics
 export {
+  disambiguateTitles,
   estimateCost,
   estimateRateLimits,
   expandCatalog,
@@ -110,6 +111,7 @@ export {
   type ScheduleOptions,
   type ScheduledDay,
   type ThemeSpec,
+  type TitleAssignment,
 } from './catalog.ts';
 
 // Blueprints + batch planning

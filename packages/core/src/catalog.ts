@@ -32,6 +32,8 @@ import { similarity } from './util/text.ts';
 export interface ProductTypeSpec {
   id: string;
   label: string;
+  /** Compact form used to disambiguate colliding titles. */
+  shortLabel?: string;
   /** False for undated products, which are year-independent. */
   dated: boolean;
   /** True when the year is a start year of a span, e.g. academic 2026-2027. */
@@ -78,6 +80,7 @@ export interface CatalogSku {
   skuId: string;
   productTypeId: string;
   productLabel: string;
+  productShortLabel: string;
   themeId: string;
   themeLabel: string;
   orientation: 'portrait' | 'landscape';
@@ -208,6 +211,7 @@ export function expandCatalog(axes: CatalogAxes): CatalogResult {
             skuId: `sku_${hash32(combination)}`,
             productTypeId: product.id,
             productLabel: product.label,
+            productShortLabel: product.shortLabel ?? product.label,
             themeId: theme.id,
             themeLabel: theme.label,
             orientation,
@@ -278,6 +282,186 @@ export function expandCatalog(axes: CatalogAxes): CatalogResult {
       byTheme,
     },
   };
+}
+
+/** ─────────────────────────── Title disambiguation ──────────────────────── */
+
+export interface TitleAssignment {
+  skuId: string;
+  title: string;
+  changed: boolean;
+  /** Which axis was injected to break the collision. */
+  reason?: string;
+}
+
+/**
+ * Guarantees every listing title is unique.
+ *
+ * The SKU tuple is unique by construction, but the *generated title* is not: SEO
+ * synthesis picks phrases by corpus performance, and two SKUs differing only in
+ * orientation frequently produce identical titles because "landscape" never
+ * out-scores the head terms and so never reaches the title.
+ *
+ * That is the single most dangerous failure in the whole catalogue. Etsy judges
+ * duplication on what a shopper sees, and sixteen listings sharing a title is
+ * precisely the pattern that gets a shop's listings de-indexed — regardless of
+ * how genuinely different the underlying files are.
+ *
+ * The fix injects the distinguishing axis into the title, preferring the axis a
+ * buyer would actually search on: orientation reads naturally in a calendar
+ * title, theme is a real search term, and the year is a last resort because it is
+ * usually already present.
+ */
+export function disambiguateTitles(
+  entries: Array<{
+    skuId: string;
+    title: string;
+    orientation: 'portrait' | 'landscape';
+    themeLabel: string;
+    yearLabel: string;
+    productLabel: string;
+    productShortLabel?: string;
+  }>,
+  maxLength = 140,
+): TitleAssignment[] {
+  const byTitle = new Map<string, typeof entries>();
+  for (const entry of entries) {
+    const key = entry.title.toLowerCase().trim();
+    const group = byTitle.get(key) ?? [];
+    group.push(entry);
+    byTitle.set(key, group);
+  }
+
+  const used = new Set<string>();
+  const out: TitleAssignment[] = [];
+
+  for (const group of byTitle.values()) {
+    if (group.length === 1) {
+      const only = group[0]!;
+      used.add(only.title.toLowerCase());
+      out.push({ skuId: only.skuId, title: only.title, changed: false });
+      continue;
+    }
+
+    // One member of the group keeps the original title.
+    //
+    // Disambiguating every member would rewrite the best-performing title for no
+    // reason — only N-1 of them actually need to change for the group to be
+    // unique. Sorted by skuId so the choice is deterministic across runs, which
+    // keeps the CSV stable and diffable.
+    const ordered = [...group].sort((a, b) => a.skuId.localeCompare(b.skuId));
+    const keeper = ordered[0]!;
+    used.add(keeper.title.toLowerCase());
+    out.push({ skuId: keeper.skuId, title: keeper.title, changed: false });
+
+    for (const entry of ordered.slice(1)) {
+      // Candidate qualifiers, best-first, skipping any already in the title.
+      const lower = entry.title.toLowerCase();
+      const singles: Array<{ text: string; reason: string }> = [
+        { text: entry.orientation === 'landscape' ? 'Landscape' : 'Portrait', reason: 'orientation' },
+        { text: entry.themeLabel, reason: 'theme' },
+        { text: entry.productShortLabel ?? entry.productLabel, reason: 'product type' },
+        { text: entry.yearLabel, reason: 'year' },
+        { text: entry.productLabel, reason: 'full product name' },
+      ].filter((c) => !!c.text);
+
+      // Pairwise combinations as a fallback. A group can contain more members
+      // than there are distinguishing axes — six product types share one theme
+      // and orientation — so single qualifiers alone cannot guarantee
+      // uniqueness, and an unresolved collision is the one outcome that must not
+      // happen.
+      const pairs = (from: Array<{ text: string; reason: string }>) => {
+        const out: Array<{ text: string; reason: string }> = [];
+        for (let i = 0; i < from.length; i++) {
+          for (let j = i + 1; j < from.length; j++) {
+            out.push({
+              text: `${from[i]!.text}, ${from[j]!.text}`,
+              reason: `${from[i]!.reason} + ${from[j]!.reason}`,
+            });
+          }
+        }
+        return out;
+      };
+
+      // Preferring a qualifier absent from the title is only a *preference*, not
+      // a requirement, and treating it as a requirement was a real bug: a title
+      // containing the corpus phrase "monthly planner landscape elegant" already
+      // contains the word "landscape", which filtered out the orientation
+      // qualifier — and with theme, year and product name similarly present,
+      // every candidate was eliminated and the SKU shipped a duplicate title.
+      //
+      // A slightly repeated word costs a little polish. A duplicate title risks
+      // the listing being de-indexed. So repeats are allowed as a fallback, and
+      // the Etsy validator separately warns if any word appears three or more
+      // times.
+      const preferred = singles.filter((c) => !lower.includes(c.text.toLowerCase()));
+      const candidates = [
+        ...preferred,
+        ...pairs(preferred),
+        ...singles,
+        ...pairs(singles),
+      ];
+
+      let assigned: TitleAssignment | null = null;
+
+      for (const candidate of candidates) {
+        const suffix = `, ${candidate.text}`;
+
+        // Make room for the qualifier by dropping trailing phrases.
+        //
+        // Comma boundaries first, since the title is comma-separated keyphrases
+        // and dropping a whole phrase costs one long-tail term. Falling back to
+        // word boundaries matters more than it looks: without it, a title with no
+        // remaining comma can never fit a qualifier, and the SKU ships with a
+        // duplicate title — which is the exact outcome this function exists to
+        // prevent.
+        let base = entry.title;
+        while (base.length + suffix.length > maxLength && base.length > 24) {
+          const comma = base.lastIndexOf(',');
+          if (comma > 24) {
+            base = base.slice(0, comma).trim();
+            continue;
+          }
+          const space = base.lastIndexOf(' ');
+          if (space > 24) {
+            base = base.slice(0, space).trim();
+            continue;
+          }
+          break;
+        }
+        base = base.replace(/[,\-|\s]+$/, '');
+
+        const candidateTitle = `${base}${suffix}`;
+        if (candidateTitle.length > maxLength) continue;
+        if (used.has(candidateTitle.toLowerCase())) continue;
+
+        used.add(candidateTitle.toLowerCase());
+        assigned = {
+          skuId: entry.skuId,
+          title: candidateTitle,
+          changed: true,
+          reason: `Collided with another SKU; disambiguated by ${candidate.reason}.`,
+        };
+        break;
+      }
+
+      if (!assigned) {
+        // Nothing distinguishing fits. Report it rather than silently shipping a
+        // duplicate — this needs a human decision about merging the SKUs.
+        assigned = {
+          skuId: entry.skuId,
+          title: entry.title,
+          changed: false,
+          reason:
+            'Title collides with another SKU and no distinguishing qualifier fits within ' +
+            `${maxLength} characters. Merge these SKUs or shorten the title template.`,
+        };
+      }
+      out.push(assigned);
+    }
+  }
+
+  return out;
 }
 
 /** ─────────────────────────── Publish scheduling ────────────────────────── */

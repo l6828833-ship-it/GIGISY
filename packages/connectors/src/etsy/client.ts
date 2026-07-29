@@ -96,10 +96,10 @@ export class EtsyClient {
   private readonly tokenStore: TokenStore;
   private readonly exchangeConfig: TokenExchangeConfig;
 
-  constructor(
-    private readonly config: ForgeConfig,
-    persistence: TokenPersistence,
-  ) {
+  private readonly config: ForgeConfig;
+
+  constructor(config: ForgeConfig, persistence: TokenPersistence) {
+    this.config = config;
     this.exchangeConfig = {
       connector: 'etsy',
       tokenUrl: ETSY_TOKEN_URL,

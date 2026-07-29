@@ -81,10 +81,10 @@ export class CanvaClient {
   private readonly tokenStore: TokenStore;
   private readonly exchangeConfig: TokenExchangeConfig;
 
-  constructor(
-    private readonly config: ForgeConfig,
-    persistence: TokenPersistence,
-  ) {
+  private readonly config: ForgeConfig;
+
+  constructor(config: ForgeConfig, persistence: TokenPersistence) {
+    this.config = config;
     this.exchangeConfig = {
       connector: 'canva',
       tokenUrl: CANVA_TOKEN_URL,

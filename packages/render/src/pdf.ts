@@ -196,6 +196,9 @@ export class Page {
   private readonly ops: string[] = [];
   private readonly usedFonts = new Set<StandardFont>();
   private readonly usedAlphas = new Set<number>();
+  private readonly linkAnnotations: Array<{
+    x: number; y: number; w: number; h: number; url: string;
+  }> = [];
 
   // Written out longhand rather than as constructor parameter properties:
   // Node's --experimental-strip-types runs in strip-only mode and rejects that
@@ -338,6 +341,33 @@ export class Page {
   }
 
   /** Font resources this page actually referenced. */
+  /**
+   * Registers a clickable hyperlink over a rectangle.
+   *
+   * This is the mechanism the entire "editable Canva template" niche depends on.
+   * What the buyer downloads is a PDF whose first page carries clickable links
+   * to the templates — without working link annotations the delivery file is
+   * just a page of URLs the buyer has to retype, which is the single most common
+   * source of "the link doesn't work" support messages.
+   *
+   * Coordinates are top-left origin like every other drawing call; the flip to
+   * PDF space happens on emit.
+   */
+  link(x: number, y: number, w: number, h: number, url: string): this {
+    if (!url) return this;
+    this.linkAnnotations.push({ x, y, w, h, url });
+    return this;
+  }
+
+  /** Link annotations on this page, in PDF (bottom-left origin) coordinates. */
+  get annotations(): Array<{ rect: [number, number, number, number]; url: string }> {
+    return this.linkAnnotations.map((a) => ({
+      // PDF rects are [llx, lly, urx, ury] with y growing upward.
+      rect: [a.x, this.flip(a.y + a.h), a.x + a.w, this.flip(a.y)] as [number, number, number, number],
+      url: a.url,
+    }));
+  }
+
   get fonts(): StandardFont[] {
     return [...this.usedFonts];
   }
@@ -412,7 +442,21 @@ export class PdfDocument {
     const fontObjNum = (i: number) => fontObjBase + i;
     const alphaObjBase = fontObjBase + fontList.length;
     const alphaObjNum = (i: number) => alphaObjBase + i;
-    const totalObjects = alphaObjBase + alphaList.length - 1;
+
+    // Link annotations are one object each, laid out after the alphas. The
+    // offsets are precomputed per page so a page's /Annots array can reference
+    // objects that have not been written yet — PDF permits forward references,
+    // but only if the numbering is decided up front.
+    const annotationsByPage = this.pages.map((page) => page.annotations);
+    const annotationObjBase = alphaObjBase + alphaList.length;
+    const annotationStart: number[] = [];
+    let annotationCursor = annotationObjBase;
+    for (const annots of annotationsByPage) {
+      annotationStart.push(annotationCursor);
+      annotationCursor += annots.length;
+    }
+    const totalAnnotations = annotationCursor - annotationObjBase;
+    const totalObjects = annotationObjBase + totalAnnotations - 1;
 
     const chunks: string[] = [];
     const offsets: number[] = [];
@@ -460,7 +504,13 @@ export class PdfDocument {
         pageObjNum(i),
         `<< /Type /Page /Parent 2 0 R ` +
         `/MediaBox [0 0 ${n(page.width)} ${n(page.height)}] ` +
-        `/Resources ${resources} /Contents ${contentObjNum(i)} 0 R >>`,
+        `/Resources ${resources} /Contents ${contentObjNum(i)} 0 R` +
+        (annotationsByPage[i]!.length > 0
+          ? ` /Annots [${annotationsByPage[i]!
+              .map((_, ai) => `${annotationStart[i]! + ai} 0 R`)
+              .join(' ')}]`
+          : '') +
+        ` >>`,
       );
 
       const stream = page.contentStream;
@@ -483,6 +533,20 @@ export class PdfDocument {
     alphaList.forEach((alpha, i) => {
       const value = n(alpha / 100);
       pushObject(alphaObjNum(i), `<< /Type /ExtGState /ca ${value} /CA ${value} >>`);
+    });
+
+    annotationsByPage.forEach((annots, pageIndex) => {
+      annots.forEach((annot, ai) => {
+        pushObject(
+          annotationStart[pageIndex]! + ai,
+          `<< /Type /Annot /Subtype /Link ` +
+          `/Rect [${annot.rect.map((v) => n(v)).join(' ')}] ` +
+          // Border [0 0 0] suppresses the ugly default blue box that some
+          // readers draw around every link.
+          `/Border [0 0 0] /F 4 ` +
+          `/A << /S /URI /URI (${pdfString(annot.url)}) >> >>`,
+        );
+      });
     });
 
     // ── Cross-reference table ───────────────────────────────────────────────

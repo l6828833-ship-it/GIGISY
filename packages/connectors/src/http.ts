@@ -43,10 +43,12 @@ export class RateLimiter {
   private lastRefill = Date.now();
   private queue: Array<() => void> = [];
 
-  constructor(
-    private readonly capacity: number,
-    private readonly refillPerSecond: number,
-  ) {
+  private readonly capacity: number;
+  private readonly refillPerSecond: number;
+
+  constructor(capacity: number, refillPerSecond: number) {
+    this.capacity = capacity;
+    this.refillPerSecond = refillPerSecond;
     this.tokens = capacity;
   }
 

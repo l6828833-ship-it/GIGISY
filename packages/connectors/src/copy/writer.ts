@@ -76,7 +76,15 @@ Respond with ONLY a JSON object:
 export class CopywriterClient {
   private readonly limiter = new RateLimiter(4, 2);
 
-  constructor(private readonly config: ForgeConfig) {}
+  // Fields declared longhand rather than as constructor parameter properties.
+  // Node's --experimental-strip-types runs in strip-only mode and rejects that
+  // syntax, and keeping every package executable without a build step is what
+  // makes the lean CLI workflow possible.
+  private readonly config: ForgeConfig;
+
+  constructor(config: ForgeConfig) {
+    this.config = config;
+  }
 
   get provider(): 'openai' | 'anthropic' {
     return this.config.copyProvider;

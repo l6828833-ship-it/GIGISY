@@ -31,6 +31,7 @@ import { Canvas } from './raster.ts';
 import { drawText, measureText } from './draw.ts';
 import { renderMonthPage, renderUndatedPage, pageDimensions } from './page.ts';
 import type { RasterData } from './png.ts';
+import { SAFE_FRACTION, safeZone } from './safe-zone.ts';
 
 /** How a slot is produced, and therefore what it costs. */
 export type SlotCost =
@@ -58,6 +59,19 @@ export interface SlotSpec {
   label: string;
   /** Why this slot earns its place in the listing. */
   purpose: string;
+  /**
+   * How the image fills the frame, which determines how it should crop.
+   *
+   * `composed` images have discrete elements — panels, labels, a product on a
+   * background — and every one of those must survive Etsy's crops, so their
+   * content has to concentrate in the safe centre.
+   *
+   * `full-bleed` images are a single continuous surface, like a magnified detail
+   * shot. They crop gracefully by definition: losing a third of a zoomed
+   * calendar still shows a zoomed calendar. Holding them to the same
+   * concentration bar as a composed image flags correct output as broken.
+   */
+  composition: 'composed' | 'full-bleed';
 }
 
 /**
@@ -70,16 +84,16 @@ export interface SlotSpec {
  * product shot.
  */
 export const SLOT_PLAN: SlotSpec[] = [
-  { slot: 1, role: 'hero', cost: 'free-vector', label: 'Hero product', purpose: 'Search thumbnail. Must read clearly at 300x300px.' },
-  { slot: 2, role: 'scene-desk', cost: 'shared-plate', label: 'Desk flat-lay', purpose: 'Establishes real-world context and scale.' },
-  { slot: 3, role: 'colourways', cost: 'free-vector', label: 'Colourway grid', purpose: 'Shows the range and drives cross-listing browsing.' },
-  { slot: 4, role: 'scene-wall', cost: 'shared-plate', label: 'Framed on a wall', purpose: 'Shows the product in its intended use.' },
-  { slot: 5, role: 'what-you-get', cost: 'free-vector', label: "What you'll receive", purpose: 'Pre-empts the most common pre-purchase question.' },
-  { slot: 6, role: 'sizes', cost: 'free-vector', label: 'Size comparison', purpose: 'Prevents the most common refund cause: wrong paper size.' },
-  { slot: 7, role: 'instructions', cost: 'free-vector', label: 'How it works', purpose: 'Removes purchase hesitation about editing and printing.' },
-  { slot: 8, role: 'typography', cost: 'free-vector', label: 'Detail close-up', purpose: 'Demonstrates print quality and legibility.' },
-  { slot: 9, role: 'colour-vs-mono', cost: 'free-vector', label: 'Colour and printer-friendly', purpose: 'Answers the ink-cost objection directly.' },
-  { slot: 10, role: 'scene-hands', cost: 'shared-plate', label: 'Held in hands', purpose: 'Final scale and tactility cue.' },
+  { slot: 1, role: 'hero', cost: 'free-vector', composition: 'composed', label: 'Hero product', purpose: 'Search thumbnail. Must read clearly at 300x300px.' },
+  { slot: 2, role: 'scene-desk', cost: 'shared-plate', composition: 'full-bleed', label: 'Desk flat-lay', purpose: 'Establishes real-world context and scale.' },
+  { slot: 3, role: 'colourways', cost: 'free-vector', composition: 'composed', label: 'Colourway grid', purpose: 'Shows the range and drives cross-listing browsing.' },
+  { slot: 4, role: 'scene-wall', cost: 'shared-plate', composition: 'full-bleed', label: 'Framed on a wall', purpose: 'Shows the product in its intended use.' },
+  { slot: 5, role: 'what-you-get', cost: 'free-vector', composition: 'composed', label: "What you'll receive", purpose: 'Pre-empts the most common pre-purchase question.' },
+  { slot: 6, role: 'sizes', cost: 'free-vector', composition: 'composed', label: 'Size comparison', purpose: 'Prevents the most common refund cause: wrong paper size.' },
+  { slot: 7, role: 'instructions', cost: 'free-vector', composition: 'composed', label: 'How it works', purpose: 'Removes purchase hesitation about editing and printing.' },
+  { slot: 8, role: 'typography', cost: 'free-vector', composition: 'full-bleed', label: 'Detail close-up', purpose: 'Demonstrates print quality and legibility.' },
+  { slot: 9, role: 'colour-vs-mono', cost: 'free-vector', composition: 'composed', label: 'Colour and printer-friendly', purpose: 'Answers the ink-cost objection directly.' },
+  { slot: 10, role: 'scene-hands', cost: 'shared-plate', composition: 'full-bleed', label: 'Held in hands', purpose: 'Final scale and tactility cue.' },
 ];
 
 export function slotCostSummary(): { free: number; plates: number; total: number } {
@@ -182,14 +196,23 @@ export function renderHero(ctx: SlotContext): Canvas {
     direction: 'vertical',
   });
 
-  const pad = size * 0.11;
+  // Fit the product inside the region that survives every Etsy crop.
+  //
+  // Etsy shows this image at 4:3, 3:4 and 1:1 depending on the buyer's surface,
+  // so a product filling the frame gets its top cropped in desktop search and
+  // its sides cropped in mobile browse. The crop-safe centre is the only area
+  // guaranteed visible everywhere, and slot 1 is the thumbnail that decides the
+  // click — it is the last place to gamble.
+  const zone = safeZone(size);
   const page = productPage(ctx, Math.round(size * 0.9));
-  placePage(canvas, page, pad, pad * 0.86, size - pad * 2, size - pad * 2.1, {
-    shadowBlur: Math.round(size * 0.028),
+  // 0.94 rather than 1.0 so the drop shadow lands inside the safe zone too;
+  // a shadow clipped by the crop reads as a rendering fault.
+  placePage(canvas, page, zone.x, zone.y, zone.width, zone.height * 0.94, {
+    shadowBlur: Math.round(size * 0.024),
   });
 
   if (ctx.brandText) {
-    drawText(canvas, ctx.brandText, size / 2, size - size * 0.052, {
+    drawText(canvas, ctx.brandText, size / 2, zone.y + zone.height - size * 0.008, {
       size: size * 0.019,
       color: theme.mutedText,
       align: 'center',
@@ -278,10 +301,10 @@ export function renderWhatYouGet(
 
   // Fan three copies with a slight offset and rotation for depth.
   const page = productPage(ctx, Math.round(size * 0.52));
-  const baseW = size * 0.42;
+  const baseW = size * 0.36;
   const baseH = baseW * (page.height / page.width);
   const cx = size / 2;
-  const cy = size * 0.44;
+  const cy = size * 0.38;
 
   for (let i = 2; i >= 0; i--) {
     const angle = (i - 1) * 0.055;
@@ -308,15 +331,17 @@ export function renderWhatYouGet(
     });
   }
 
-  // File list.
-  const listTop = size * 0.72;
-  const lineH = size * 0.042;
+  // File list, kept inside the crop-safe centre. Previously it ran to 90% of
+  // the height and over half of it was cropped on desktop search — losing
+  // exactly the information this slot exists to convey.
+  const listTop = size * 0.63;
+  const lineH = size * 0.037;
   const bullets = files.slice(0, 5).map((f) => f.description);
   bullets.forEach((text, i) => {
     const y = listTop + i * lineH;
-    canvas.fillRoundRect(size * 0.13, y + size * 0.008, size * 0.012, size * 0.012, size * 0.006, ctx.theme.accent);
-    drawText(canvas, text, size * 0.17, y, {
-      size: size * 0.019,
+    canvas.fillRoundRect(size * 0.18, y + size * 0.007, size * 0.011, size * 0.011, size * 0.0055, ctx.theme.accent);
+    drawText(canvas, text, size * 0.215, y, {
+      size: size * 0.0175,
       color: ctx.theme.dayText,
       weight: 0.1,
       tracking: 0.05,
@@ -491,9 +516,16 @@ export function renderTypographyDetail(ctx: SlotContext): Canvas {
   // the output means the crop is genuinely sharp rather than an upscale.
   const page = productPage(ctx, Math.round(size * 2.2));
   const cropW = Math.round(page.width * 0.62);
-  const cropH = Math.round(cropW);
+  const cropH = cropW;
   const cropX = Math.round(page.width * 0.19);
-  const cropY = Math.round(page.height * 0.06);
+  // Start below the masthead, on the weekday headers and numerals.
+  //
+  // Cropping from the top instead put the large month name in frame, which is
+  // both less informative — the point of this slot is legibility of the *grid*,
+  // not of a 40pt heading — and badly behaved under Etsy's 4:3 crop, where
+  // losing the top band removed the single highest-contrast element and made the
+  // image lose more content than its share of the area.
+  const cropY = Math.round(page.height * 0.2);
   const crop = page.cropped(cropX, cropY, cropW, cropH);
 
   canvas.drawImage(crop.raster, 0, 0, size, size);
@@ -503,9 +535,15 @@ export function renderTypographyDetail(ctx: SlotContext): Canvas {
   canvas.shade(0, 0, size, band, 0.97);
   canvas.shade(0, size - band, size, band, 0.96);
 
-  const labelH = size * 0.11;
-  canvas.fillRect(0, size - labelH, size, labelH, theme.headerBg);
-  drawText(canvas, 'Crisp 300 DPI print quality', size / 2, size - labelH * 0.62, {
+  // The caption band sits inside the crop-safe zone, not flush to the bottom
+  // edge. Pinned to the edge it was the first thing Etsy's 4:3 crop removed —
+  // which meant the one slot whose entire job is proving print quality lost the
+  // sentence that says so.
+  const zone = safeZone(size);
+  const labelH = size * 0.1;
+  const labelY = zone.y + zone.height - labelH;
+  canvas.fillRect(zone.x, labelY, zone.width, labelH, theme.headerBg);
+  drawText(canvas, 'Crisp 300 DPI print quality', size / 2, labelY + labelH * 0.34, {
     size: size * 0.026, color: theme.headerText, align: 'center', weight: 0.11, tracking: 0.14,
   });
 

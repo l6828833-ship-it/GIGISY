@@ -221,10 +221,13 @@ export class MemoryTokenPersistence implements TokenPersistence {
 export class TokenStore {
   private inflight: Promise<OAuthTokens> | null = null;
 
-  constructor(
-    private readonly cfg: TokenExchangeConfig,
-    private readonly persistence: TokenPersistence,
-  ) {}
+  private readonly cfg: TokenExchangeConfig;
+  private readonly persistence: TokenPersistence;
+
+  constructor(cfg: TokenExchangeConfig, persistence: TokenPersistence) {
+    this.cfg = cfg;
+    this.persistence = persistence;
+  }
 
   async getValidAccessToken(): Promise<string> {
     const current = await this.persistence.load(this.cfg.connector);
