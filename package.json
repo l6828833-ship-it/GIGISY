@@ -18,7 +18,7 @@
     "render": "node --experimental-strip-types scripts/render-sample.ts",
     "test:core": "node --experimental-strip-types scripts/test-core.ts",
     "test:render": "node --experimental-strip-types scripts/render-sample.ts",
-    "typecheck": "tsc -b packages/core packages/connectors packages/render",
+    "typecheck": "tsc -b packages/core packages/connectors packages/render packages/imaging",
     "dev": "npm run dev --workspaces --if-present",
     "dev:api": "npm run dev -w @artisan-forge/api",
     "dev:worker": "npm run dev -w @artisan-forge/worker",
@@ -27,7 +27,9 @@
     "db:migrate": "prisma migrate dev --schema packages/db/prisma/schema.prisma",
     "db:push": "prisma db push --schema packages/db/prisma/schema.prisma",
     "infra:up": "docker compose up -d",
-    "infra:down": "docker compose down"
+    "infra:down": "docker compose down",
+    "images": "node --experimental-strip-types scripts/images.ts",
+    "test:images": "node --experimental-strip-types scripts/images.ts --size 800"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

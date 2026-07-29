@@ -29,6 +29,9 @@ npm run plan -- --count 3 --prompt "2026 minimalist calendar, watercolour floral
 # and render the first 3 SKUs to prove the files cost nothing
 npm run catalog -- --render 3
 
+# Generate a full set of Etsy listing images with no API calls at all
+npm run images -- --theme boho --size 1200
+
 # Generate print-ready PDFs and verify them (123 checks)
 npm run render
 
@@ -128,38 +131,79 @@ buyers edit around the grid rather than retyping dates. For products whose value
 is personalising specific text fields, Autofill is genuinely better and
 Enterprise is the price of it.
 
-### The cost model is what actually blocks scale
+### Listing images are the other half, and they are nearly free
 
-Ten AI images per listing at ~19c each is **$1.90 per listing**. For 200
-listings that is $380 before a single sale. That is the real reason "hundreds"
-fails, not the API.
+Ten AI images per listing at ~19c each is **$1.90 per listing** — $380 for 200
+listings before a single sale. That was the real blocker.
 
-The fix is to pay for images **per style, not per product**. Three images per
-theme, composited across every SKU that uses that theme:
+But look at what those ten slots actually contain. **Seven of them are pure
+geometry:**
+
+| Slot | Content | Cost |
+| --- | --- | --- |
+| 1 | Hero product on a clean background | **free** |
+| 3 | Colourway grid, four themes | **free** |
+| 5 | "What you'll receive" page fan + file list | **free** |
+| 6 | US Letter vs A4, drawn to true relative scale | **free** |
+| 7 | Three numbered how-it-works panels | **free** |
+| 8 | Magnified typography close-up | **free** |
+| 9 | Colour vs printer-friendly monochrome | **free** |
+| 2 | Desk flat-lay | shared plate |
+| 4 | Framed on a wall | shared plate |
+| 10 | Held in hands | shared plate |
+
+Those seven are just the product drawn at different scales with labels. Paying an
+image model for them is paying 19c for arithmetic.
+
+The three that genuinely need a photograph share a **plate library**: a light oak
+desk is the same desk whether the calendar on it is boho or monochrome, 2026 or
+undated. So three plates cover the entire catalogue, forever. The plate prompts
+deliberately describe an *empty stage* — no calendar, no text, no style — because
+baking product specifics into a plate makes it single-use and puts you straight
+back to paying per listing.
+
+```
+npm run images
+
+  10 slots: 7 free vector, 3 needing a shared plate
+   1. Hero product                  412 KB   free-vector
+   3. Colourway grid                734 KB   free-vector
+   5. What you'll receive           891 KB   free-vector
+   ...
+  21/21 checks passed
+```
+
+`packages/imaging` does this with **zero dependencies**: PNG compression is
+`node:zlib`, and text is drawn with a built-in geometric stroke font rather than
+a font library. No `sharp`, no native binaries, no platform-specific install.
+
+The full catalogue economics:
 
 ```
 npm run catalog
 
   Listings produced     200
   PDF files to render   800
-  Total pages           14,400
 
-  AI images            $5.70   (3 per style x 10 styles, reused everywhere)
+  AI images            $0.57   (3 shared scene plates, once for the whole catalogue)
   Vision analysis      $0.10   (5 calls, batch-level)
   Listing copy         $6.00   (1 per listing)
   Etsy listing fee    $40.00   ($0.20 x 200)
   PDF rendering        $0.00   (vector-generated, not AI)
+  Listing images       $0.00   (7/10 slots pure geometry, 3/10 use the plates)
   ------------------------------------------------------------
-  TOTAL               $51.80   = $0.26 per listing
+  TOTAL               $46.67   = $0.23 per listing
 
   Naive approach     $426.10   (10 AI images per listing)
-  You save           $374.30
+  You save           $379.43
 ```
 
-Once image generation is amortised, **Etsy's own $0.20 listing fee becomes 77% of
-total spend** — which is the correct place for the dominant cost to sit.
+**Etsy's own $0.20 listing fee is now 86% of your entire spend.** Everything else
+rounds to nothing, which is the correct shape for this problem.
 
-Rendering is measurably free: 800 PDFs is about 1.7 seconds of CPU.
+Free stock photography under a commercial licence works equally well for the
+plates, as does a one-off purchased mockup pack. The three prompts are in
+`packages/imaging/src/slots.ts` if you want to generate them.
 
 ### How 200 distinct listings is not 200 duplicates
 
@@ -236,9 +280,10 @@ A suspension costs more than a two-week ramp.
               │                                → assemble → publish       │
               └──┬──────────┬──────────────┬──────────────┬────────────────┘
                  │          │              │              │
-          local PDF render  OpenAI gpt-image  Canva Connect  Etsy Open API v3
-          ($0, no API)      OpenAI vision     (optional)     (draft → active)
-                            GPT-4.1/Claude
+          local PDF render  local image      Canva Connect  Etsy Open API v3
+          ($0, no API)      compositing       (optional)     (draft → active)
+                            ($0, 7/10 slots)
+                            + 3 shared plates, once
 ```
 
 ### Package layout
@@ -247,6 +292,7 @@ A suspension costs more than a two-week ramp.
 | --- | --- | --- |
 | `packages/core` | Etsy constraints, scoring, tag economics, SEO synthesis, batch + catalogue planning, cost model | **none** |
 | `packages/render` | Print-ready vector PDF generation for calendars and planners | **none** |
+| `packages/imaging` | PNG codec on `node:zlib`, raster canvas, stroke font, 10 Etsy image slots | **none** |
 | `packages/connectors` | OpenAI, Canva, Etsy, Anthropic clients; OAuth PKCE; rate limiting | **none** (native `fetch` + `node:crypto`) |
 | `packages/db` | Prisma schema, encrypted token store, repositories | `@prisma/client` |
 | `apps/worker` | BullMQ workers, stage pipeline, Prometheus metrics | `bullmq`, `pino`, `prom-client` |
@@ -439,11 +485,15 @@ Being explicit so nothing here is mistaken for working:
   vector-rendered calendar or planner PDF, which is a real sellable product. What
   is missing is the one-page cover sheet with clickable Canva links and setup
   steps that shops typically bundle alongside it.
-- **Mockup compositing is specified but not implemented.** The cost model assumes
-  three AI images per style are composited into ten Etsy image slots. The
-  compositing step itself (placing a render into a mockup frame) still needs an
-  image library such as `sharp`, so today `imagegen` generates per listing. Until
-  that lands, use fewer image slots or accept the higher per-listing cost.
+- **Scene plates must be supplied once before slots 2, 4 and 10 appear.** Until
+  then a listing ships seven images instead of ten, which is a deliberate
+  degradation: a synthesised "desk" drawn from rectangles looks worse than having
+  seven good images, and a visibly fake mockup costs more in trust than the slot
+  gains in completeness.
+- **The stroke font is display-only.** It covers digits, uppercase and common
+  punctuation, with no kerning pairs or lowercase. That is fine for headings and
+  labels on a mockup, and the buyer-facing PDF uses real Helvetica regardless —
+  but do not expect it to set body copy.
 - **Cost figures are estimates** from a hand-maintained table in
   `apps/worker/src/metrics.ts`, not billing data.
 - **Momentum scores are provisional on first ingest.** Velocity needs two

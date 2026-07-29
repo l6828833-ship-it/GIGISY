@@ -399,9 +399,21 @@ export function scheduleCatalog(
 
 export interface CostModelInput {
   listings: number;
-  /** Images generated per *style*, reused across every SKU in that style. */
-  imagesPerStyle: number;
-  styles: number;
+  /**
+   * Photographic scene plates for the whole catalogue.
+   *
+   * Not per style, and not per listing. A desk is the same desk regardless of
+   * which calendar sits on it, so three plates — desk, wall, hands — serve every
+   * SKU indefinitely. Seven of Etsy's ten image slots are pure geometry and cost
+   * nothing at all, so this is the entire image budget.
+   */
+  scenePlates: number;
+  /**
+   * Retained for comparison against the old per-style approach. Set to 0 when
+   * using shared plates.
+   */
+  imagesPerStyle?: number;
+  styles?: number;
   /** Cost per generated image, in cents. */
   centsPerImage: number;
   /** Vision analysis calls, in total (batch-level, not per listing). */
@@ -446,7 +458,11 @@ export interface CostModel {
  * PDF rendering is genuinely free, which is the other half of the answer.
  */
 export function estimateCost(input: CostModelInput): CostModel {
-  const imageCents = input.imagesPerStyle * input.styles * input.centsPerImage;
+  // Scene plates are a fixed, one-time cost for the entire catalogue. Any
+  // per-style budget is added on top only if explicitly supplied.
+  const perStyleCents =
+    (input.imagesPerStyle ?? 0) * (input.styles ?? 0) * input.centsPerImage;
+  const imageCents = input.scenePlates * input.centsPerImage + perStyleCents;
   const visionCents = input.visionCalls * input.centsPerVisionCall;
   const copyCents = input.listings * input.centsPerCopyCall;
   const etsyFeeCents = input.listings * input.etsyListingFeeCents;
@@ -466,9 +482,11 @@ export function estimateCost(input: CostModelInput): CostModel {
       : null;
 
   const notes: string[] = [
-    `Images cost ${input.imagesPerStyle} per style x ${input.styles} styles = ` +
-    `${input.imagesPerStyle * input.styles} generations, reused across all ${input.listings} listings.`,
-    `PDF rendering is $0 — the files are vector-generated, not AI-generated.`,
+    `7 of Etsy's 10 image slots are pure geometry and cost nothing: hero, colourway ` +
+    `grid, size chart, instructions, what-you-get, colour-vs-mono, typography detail.`,
+    `The remaining 3 need a photographic scene, but the scene does not vary by product — ` +
+    `${input.scenePlates} shared plate(s) cover all ${input.listings} listings, generated once.`,
+    `PDF rendering and image compositing are $0 — both are local computation.`,
     `Etsy listing fees ($${(input.etsyListingFeeCents / 100).toFixed(2)} each) are ` +
     `${Math.round((etsyFeeCents / Math.max(1, totalCents)) * 100)}% of total spend, ` +
     `which makes them the dominant cost once image generation is amortised.`,

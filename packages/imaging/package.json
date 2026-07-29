@@ -1,0 +1,25 @@
+{
+  "name": "@artisan-forge/imaging",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency raster engine: PNG codec on node:zlib, anti-aliased canvas, stroke font, and the 10 Etsy listing image slots.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "rm -rf dist *.tsbuildinfo"
+  },
+  "dependencies": {
+    "@artisan-forge/render": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

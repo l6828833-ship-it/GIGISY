@@ -12,6 +12,12 @@ import { ETSY_LIMITS } from '@artisan-forge/core';
 import { ConnectorError } from '@artisan-forge/connectors';
 import { checksum } from '@artisan-forge/db';
 import { render, renderListingFiles, themeById } from '@artisan-forge/render';
+import {
+  SCENE_PLATE_PROMPTS,
+  SLOT_PLAN,
+  decodePng,
+  generateSlots,
+} from '@artisan-forge/imaging';
 import type { PipelineContext, StageDefinition } from './context.ts';
 import {
   COST_ESTIMATES,
@@ -163,105 +169,237 @@ const blueprint: StageDefinition<BlueprintOutput> = {
 /** ─────────────────────────── imagegen ──────────────────────────────────── */
 
 export interface ImagegenOutput {
-  generated: Array<{ slot: number; role: string; path: string; bytes: number; checksum: string }>;
-  failures: Array<{ slot: number; reason: string }>;
+  generated: Array<{ slot: number; role: string; path: string; bytes: number; cost: string }>;
+  skipped: Array<{ slot: number; role: string; reason: string }>;
+  /** Slots produced with no API call at all. */
+  freeSlots: number;
+  /** Slots that consumed a shared scene plate. */
+  plateSlots: number;
+  /** Plates newly generated on this run. Zero on every run after the first. */
+  platesGenerated: number;
+  /** Plates loaded from the shared cache. */
+  platesReused: number;
   reused: number;
+  estimatedCostCents: number;
 }
 
+/** Roles that need a photographic plate. */
+const SCENE_ROLES = ['scene-desk', 'scene-wall', 'scene-hands'] as const;
+type SceneRole = (typeof SCENE_ROLES)[number];
+
+/**
+ * Where shared scene plates live.
+ *
+ * Deliberately *outside* the per-product artifacts directory. These are assets
+ * of the whole shop, not of one listing: a desk is the same desk whichever
+ * calendar sits on it. Scoping them per product is what turns a $0.57 one-time
+ * cost into $0.57 x every listing.
+ */
+function platesDir(): string {
+  return join(process.env.ARTIFACTS_DIR ?? 'artifacts', '_plates');
+}
+
+/**
+ * Loads the three shared plates, generating any that are missing.
+ *
+ * On a cold shop this makes three image calls, ever. On every subsequent listing
+ * and every subsequent run it makes none.
+ */
+async function loadOrCreatePlates(
+  ctx: PipelineContext,
+): Promise<{
+  plates: Partial<Record<SceneRole, ReturnType<typeof decodePng>>>;
+  generated: number;
+  reused: number;
+  costCents: number;
+}> {
+  const dir = platesDir();
+  await mkdir(dir, { recursive: true });
+
+  const plates: Partial<Record<SceneRole, ReturnType<typeof decodePng>>> = {};
+  let generated = 0;
+  let reused = 0;
+  let costCents = 0;
+
+  for (const role of SCENE_ROLES) {
+    const path = join(dir, `${role}.png`);
+
+    // Cached from a previous listing or a previous run.
+    try {
+      plates[role] = decodePng(new Uint8Array(await readFile(path)));
+      reused++;
+      continue;
+    } catch {
+      // Not cached yet, or unreadable — fall through and generate.
+    }
+
+    if (!ctx.readiness.imageGeneration.ready) {
+      ctx.log('warn', `No ${role} plate cached and image generation is not configured.`);
+      continue;
+    }
+
+    const spec = SCENE_PLATE_PROMPTS[role];
+    try {
+      ctx.emit({
+        stage: 'imagegen',
+        message: `Generating the shared "${role}" plate — a one-time cost for the whole catalogue.`,
+      });
+      const image = await ctx.clients.images.generate({
+        role: 'mockup',
+        slot: 0,
+        prompt: spec.prompt,
+        size: '1024x1024',
+        quality: 'high',
+        background: 'opaque',
+      });
+      await writeFile(path, image.data);
+      plates[role] = decodePng(image.data);
+      generated++;
+      costCents += COST_ESTIMATES.imageHigh;
+      imagesGenerated.inc({ role, quality: 'high' });
+    } catch (err) {
+      // A missing plate costs one slot, not the listing.
+      ctx.log('warn', `Could not create the ${role} plate: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  return { plates, generated, reused, costCents };
+}
+
+/**
+ * Composes the ten Etsy listing images.
+ *
+ * The important property: **seven of the ten slots are pure geometry** — the
+ * hero, colourway grid, size chart, instructions, what-you-get stack,
+ * colour-vs-monochrome comparison and typography close-up are all the product
+ * drawn at different scales with labels. Generating those with an image model
+ * costs roughly 19c apiece for something local compositing produces for free.
+ *
+ * The three that genuinely need a photograph share a plate library across the
+ * entire catalogue. So the per-listing image cost is zero, and the total image
+ * cost for a 200-listing shop is three generations.
+ */
 const imagegen: StageDefinition<ImagegenOutput> = {
   name: 'imagegen',
-  label: 'Generate product imagery',
-  requires: 'imageGeneration',
+  label: 'Compose the listing images',
   dependsOn: ['blueprint'],
-  estimateCostCents: (ctx) =>
-    ctx.blueprint.images.reduce(
-      (sum, i) =>
-        sum +
-        (i.quality === 'high'
-          ? COST_ESTIMATES.imageHigh
-          : i.quality === 'medium'
-            ? COST_ESTIMATES.imageMedium
-            : COST_ESTIMATES.imageLow),
-      0,
-    ),
+  // Deliberately no `requires`. The free slots need no credentials, so a shop
+  // with no OpenAI key still ships seven strong images rather than none.
   async run(ctx) {
-    // Images already on disk are never regenerated. This is the single most
-    // valuable resume property in the pipeline: a Canva outage two stages later
-    // must not cost another $1.50 of image generation on retry.
+    const spec = ctx.blueprint.deliverable;
+    if (!spec) {
+      throw new ConnectorError({
+        connector: 'http',
+        code: 'NO_DELIVERABLE_SPEC',
+        retryable: false,
+        message: 'Blueprint carries no deliverable spec, so there is nothing to illustrate.',
+      });
+    }
+
+    // Never recompose images that already exist — the resume path must not
+    // redo work, even free work, because it is minutes of CPU per listing.
     const existing = await ctx.repos.products.existingAssets(ctx.productId);
     const existingSlots = new Set(
       existing.filter((a) => a.kind === 'IMAGE' && a.slot !== null).map((a) => a.slot as number),
     );
-
-    const todo = ctx.blueprint.images.filter((spec) => !existingSlots.has(spec.slot));
-    if (todo.length < ctx.blueprint.images.length) {
+    if (existingSlots.size >= SLOT_PLAN.length) {
       ctx.emit({
         stage: 'imagegen',
-        message: `Reusing ${ctx.blueprint.images.length - todo.length} image(s) already generated for this blueprint.`,
+        message: `Reusing all ${existingSlots.size} images already composed for this blueprint.`,
       });
+      return {
+        generated: existing
+          .filter((a) => a.kind === 'IMAGE')
+          .map((a) => ({
+            slot: a.slot ?? 0, role: 'reused', path: a.path, bytes: 0, cost: 'reused',
+          })),
+        skipped: [],
+        freeSlots: existingSlots.size,
+        plateSlots: 0,
+        platesGenerated: 0,
+        platesReused: 0,
+        reused: existingSlots.size,
+        estimatedCostCents: 0,
+      };
     }
 
-    const generated: ImagegenOutput['generated'] = [];
-    for (const slot of existingSlots) {
-      const asset = existing.find((a) => a.slot === slot);
-      if (asset) {
-        const bytes = (await readFile(asset.path)).byteLength;
-        generated.push({ slot, role: 'reused', path: asset.path, bytes, checksum: '' });
-      }
-    }
+    const { plates, generated: platesGenerated, reused: platesReused, costCents } =
+      await loadOrCreatePlates(ctx);
 
-    const { images, failures } = await ctx.clients.images.generateMany(todo, {
-      concurrency: 3,
-      onProgress: (done, total, spec) => {
-        ctx.emit({
-          stage: 'imagegen',
-          progress: done / total,
-          message: `Rendered ${done}/${total} — slot ${spec.slot} (${spec.role}).`,
-        });
+    const files = await ctx.repos.runs.completedStageOutput<{ files: Array<{ description: string }> }>(
+      ctx.runId, 'render',
+    );
+
+    const result = generateSlots(
+      {
+        theme: themeById(spec.themeId),
+        year: spec.year,
+        weekStart: 0,
+        landscape: spec.orientation === 'landscape',
+        productLabel: ctx.blueprint.clusterLabel ?? 'Digital Template',
+        brandText: spec.footerText,
+        size: 2000,
+        plates,
       },
-    });
+      files?.files ?? [],
+    );
 
-    for (const image of images) {
-      const filename = `slot-${String(image.slot).padStart(2, '0')}-${image.role}.png`;
+    const written: ImagegenOutput['generated'] = [];
+    for (const slot of result.slots) {
+      const filename = `slot-${String(slot.slot).padStart(2, '0')}-${slot.role}.png`;
       const path = join(ctx.artifactsDir, filename);
-      await writeFile(path, image.data);
+      await writeFile(path, slot.png);
 
-      const sum = checksum(image.data);
       await ctx.repos.products.saveAsset({
         productId: ctx.productId,
         kind: 'IMAGE',
-        slot: image.slot,
-        role: image.role,
+        slot: slot.slot,
+        role: slot.role,
         path,
-        mimeType: image.mimeType,
-        bytes: image.bytes,
-        checksum: sum,
-        prompt: image.prompt,
-        revisedPrompt: image.revisedPrompt,
-        model: image.model,
+        mimeType: 'image/png',
+        bytes: slot.bytes,
+        width: slot.width,
+        height: slot.height,
+        checksum: checksum(slot.png),
+        model: slot.cost === 'free-vector' ? 'local-vector' : 'local-composite',
       });
 
-      const spec = ctx.blueprint.images.find((i) => i.slot === image.slot);
-      imagesGenerated.inc({ role: image.role, quality: spec?.quality ?? 'unknown' });
-      generated.push({ slot: image.slot, role: image.role, path, bytes: image.bytes, checksum: sum });
+      imagesGenerated.inc({ role: slot.role, quality: slot.cost });
+      written.push({
+        slot: slot.slot, role: slot.role, path, bytes: slot.bytes, cost: slot.cost,
+      });
     }
 
-    estimatedCost.inc({ stage: 'imagegen' }, imagegen.estimateCostCents?.(ctx) ?? 0);
+    if (costCents > 0) estimatedCost.inc({ stage: 'imagegen' }, costCents);
 
-    // A listing with no thumbnail cannot be published at all.
-    if (generated.length === 0) {
+    ctx.emit({
+      stage: 'imagegen',
+      message:
+        `Composed ${result.slots.length} images in ${(result.elapsedMs / 1000).toFixed(1)}s — ` +
+        `${result.freeCount} pure vector at zero cost, ${result.plateCount} from shared plates. ` +
+        (platesGenerated > 0
+          ? `${platesGenerated} plate(s) generated this run (one-time).`
+          : `All plates reused from cache, so this listing cost $0.00 in images.`),
+    });
+
+    if (written.length === 0) {
       throw new ConnectorError({
-        connector: 'openai',
+        connector: 'http',
         code: 'NO_IMAGES',
-        retryable: failures.some((f) => !f.error.includes('rejected')),
-        message: `No images were produced. Failures: ${failures.map((f) => f.error).join('; ')}`,
+        retryable: false,
+        message: 'Image composition produced nothing, which should be impossible for the vector slots.',
       });
     }
 
     return {
-      generated: generated.sort((a, b) => a.slot - b.slot),
-      failures: failures.map((f) => ({ slot: f.spec.slot, reason: f.error })),
+      generated: written,
+      skipped: result.skipped.map((s) => ({ slot: s.slot, role: s.role, reason: s.reason })),
+      freeSlots: result.freeCount,
+      plateSlots: result.plateCount,
+      platesGenerated,
+      platesReused,
       reused: existingSlots.size,
+      estimatedCostCents: costCents,
     };
   },
 };

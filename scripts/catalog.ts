@@ -96,10 +96,9 @@ for (const sku of catalog.skus.slice(0, 6)) {
 
 const cost = estimateCost({
   listings: catalog.stats.produced,
-  // Three images per style: one hero background and two mockup plates. Those
-  // get composited into all ten Etsy slots per listing.
-  imagesPerStyle: 3,
-  styles: THEME_SPECS.length,
+  // Three photographic scene plates — desk, wall, hands — for the entire
+  // catalogue. The other seven Etsy slots are generated as vectors for free.
+  scenePlates: 3,
   centsPerImage: 19,
   visionCalls: 5,
   centsPerVisionCall: 2,
@@ -109,11 +108,12 @@ const cost = estimateCost({
 });
 
 console.log(h2('COST'));
-console.log(`  AI images        ${money(cost.imageCents).padStart(9)}   (3 per style × ${THEME_SPECS.length} styles, reused everywhere)`);
+console.log(`  AI images        ${money(cost.imageCents).padStart(9)}   (3 shared scene plates, once for the whole catalogue)`);
 console.log(`  Vision analysis  ${money(cost.visionCents).padStart(9)}   (5 calls, batch-level)`);
 console.log(`  Listing copy     ${money(cost.copyCents).padStart(9)}   (1 per listing)`);
 console.log(`  Etsy listing fee ${money(cost.etsyFeeCents).padStart(9)}   ($0.20 × ${catalog.stats.produced})`);
 console.log(`  PDF rendering    ${money(cost.renderCents).padStart(9)}   (vector-generated, not AI)`);
+console.log(`  Listing images   ${money(0).padStart(9)}   (7/10 slots pure geometry, 3/10 use the plates)`);
 console.log(`  ${'─'.repeat(60)}`);
 console.log(`  TOTAL            ${money(cost.totalCents).padStart(9)}   = ${money(cost.perListingCents)} per listing`);
 console.log('');
