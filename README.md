@@ -260,10 +260,19 @@ and images, push them to Etsy, remember what you did. That is a cron job and a
 JSON file.
 
 ```bash
+npm run auth etsy                    # once, ever — no server needed
 npm run csv                          # plan 200 SKUs -> data/out/catalogue.csv
 npm run publish -- --count 3         # dry run: renders everything, touches nothing
 npm run publish -- --count 15 --live # today's batch
 ```
+
+`npm run auth` catches the OAuth redirect with a one-shot loopback listener on
+`node:http` and writes an **AES-256-GCM encrypted** token file. The publisher
+refreshes from it indefinitely. That is what removes the API service and the
+database from this path — previously the only persistent token store was Postgres,
+so publishing live meant deploying three services to hold one refresh token.
+
+See [DEPLOY.md](./DEPLOY.md) for which services to actually run.
 
 State lives in `data/out/ledger.json` — the only thing you need to back up. It
 makes the command idempotent: a SKU already published is never published twice,
@@ -584,9 +593,10 @@ Being explicit so nothing here is mistaken for working:
   clickable links, but it cannot invent the URLs — pass `templateUrls` mapping
   filename to share link. Without them the sheet renders as print-only rather
   than advertising links that go nowhere.
-- **The lean publisher's token store is in-memory.** It cannot refresh an Etsy
-  token across runs, so authorise via the API once, or swap in a file-backed
-  `TokenPersistence`.
+- **The token file needs persistent storage.** `data/.tokens.json` holds the
+  refresh token, so a scheduled job on ephemeral storage must mount a volume or it
+  will need re-authorising every run. `ENCRYPTION_KEY` must also be identical
+  between runs.
 - **SEO quality scales with corpus size.** With the bundled 2-listing sample,
   generated titles contain visible keyword soup (`"2026 boho, boho neutral, pages
   minimalist"`). That is the synthesiser working correctly on almost no data. The

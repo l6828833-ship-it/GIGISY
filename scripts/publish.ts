@@ -44,7 +44,7 @@ import {
 import { SLOT_PLAN, decodePng, generateSlots } from '../packages/imaging/src/index.ts';
 import {
   EtsyClient,
-  MemoryTokenPersistence,
+  FileTokenPersistence,
   loadConfig,
 } from '../packages/connectors/src/index.ts';
 
@@ -288,10 +288,23 @@ if (!dryRun) {
     );
     process.exit(1);
   }
-  // The in-memory store means this CLI cannot refresh a token across runs. For
-  // the lean workflow, run the API once to authorise, or swap in a file-backed
-  // persistence implementation.
-  etsy = new EtsyClient(config, new MemoryTokenPersistence());
+  // File-backed and encrypted, so the token survives between runs and refreshes
+  // itself. This is what makes the publisher a standalone cron job rather than
+  // something that needs the API and a database alongside it.
+  let persistence: FileTokenPersistence;
+  try {
+    persistence = new FileTokenPersistence(process.env.TOKEN_FILE ?? 'data/.tokens.json');
+  } catch (err) {
+    console.error(`\n  ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
+  if (persistence.status().length === 0) {
+    console.error(
+      '\n  Etsy is not authorised yet. Run this once:\n\n    npm run auth etsy\n',
+    );
+    process.exit(1);
+  }
+  etsy = new EtsyClient(config, persistence);
 }
 
 let succeeded = 0;

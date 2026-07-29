@@ -51,6 +51,8 @@ export {
   type TokenPersistence,
 } from './oauth.ts';
 
+export { FileTokenPersistence } from './file-tokens.ts';
+
 export { OpenAIImageClient, type GeneratedImage } from './openai/images.ts';
 
 export {

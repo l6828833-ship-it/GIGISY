@@ -30,3 +30,7 @@ coverage/
 
 # Local typecheck harness (stands in for uninstallable @types/node)
 .typecheck/
+
+# Encrypted OAuth tokens — never commit, even encrypted
+data/.tokens.json
+.tokens.json

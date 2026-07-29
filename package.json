@@ -32,7 +32,12 @@
     "test:images": "node --experimental-strip-types scripts/images.ts --size 800",
     "cover": "node --experimental-strip-types scripts/cover-sheet.ts",
     "publish": "node --experimental-strip-types scripts/publish.ts",
-    "csv": "node --experimental-strip-types scripts/publish.ts --csv data/out/catalogue.csv"
+    "csv": "node --experimental-strip-types scripts/publish.ts --csv data/out/catalogue.csv",
+    "postinstall": "prisma generate --schema packages/db/prisma/schema.prisma || echo \"prisma generate skipped (no DATABASE_URL yet)\"",
+    "build": "npm run build -w @artisan-forge/core -w @artisan-forge/render -w @artisan-forge/imaging -w @artisan-forge/connectors -w @artisan-forge/db && npm run build -w @artisan-forge/worker -w @artisan-forge/api",
+    "build:lean": "npm run build -w @artisan-forge/core -w @artisan-forge/render -w @artisan-forge/imaging -w @artisan-forge/connectors",
+    "build:web": "npm run build -w @artisan-forge/core && npm run build -w @artisan-forge/web",
+    "auth": "node --experimental-strip-types scripts/auth.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
