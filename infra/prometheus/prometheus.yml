@@ -1,0 +1,23 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    service: artisan-forge
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # The API exposes the shared registry, which the worker also writes to when
+  # they run in the same process. When the worker runs separately, give it its
+  # own metrics port and add a second target here.
+  - job_name: artisan-forge-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['host.docker.internal:4000']
+        labels:
+          component: api
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']

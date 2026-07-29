@@ -1,0 +1,97 @@
+# Alerting rules.
+#
+# Each rule targets a failure mode that is either expensive or silent. Note that
+# BLOCKED stages are deliberately *not* alerted: a missing credential is a
+# configuration state the dashboard already shows, and paging on it would train
+# you to ignore this file.
+
+groups:
+  - name: artisan-forge-pipeline
+    interval: 30s
+    rules:
+      - alert: PipelineFailureRateHigh
+        expr: |
+          sum(rate(forge_stage_results_total{status="failed"}[10m]))
+            /
+          clamp_min(sum(rate(forge_stage_results_total[10m])), 0.001)
+            > 0.25
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Over 25% of pipeline stages are failing'
+          description: 'Check /api/runs for the failing stage and its error code.'
+
+      - alert: ImageGenerationFailing
+        expr: increase(forge_stage_results_total{stage="imagegen",status="failed"}[15m]) >= 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Image generation is failing repeatedly'
+          description: >
+            Three or more imagegen failures in 15 minutes. Usual causes: expired
+            OpenAI key, exhausted quota, or a prompt tripping the content filter.
+
+      - alert: ProviderRateLimited
+        expr: increase(forge_rate_limit_hits_total[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.connector }} is rate-limiting us'
+          description: >
+            Reduce PIPELINE_CONCURRENCY or lower the RateLimiter budget for this
+            connector. Etsy allows 10 req/s and 10k/day per app.
+
+      - alert: EtsyValidationRejectionsSpiking
+        expr: increase(forge_validation_rejections_total[30m]) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Listings are failing local Etsy pre-flight validation'
+          description: >
+            Code {{ $labels.code }}. Our generator is producing payloads Etsy
+            would reject — this is a bug in the SEO synthesiser, not an outage.
+
+      - alert: CopyIntegrityRejectionsHigh
+        expr: |
+          sum(rate(forge_copy_rejections_total[30m])) > 0.05
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The LLM copywriter keeps producing rejected output'
+          description: >
+            Reason {{ $labels.reason }}. The deterministic copy is being shipped
+            instead, so listings are safe but unimproved. The prompt or the model
+            has likely drifted.
+
+      - alert: QueueBacklogGrowing
+        expr: forge_queue_depth{state="waiting"} > 25
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Queue {{ $labels.queue }} has a growing backlog'
+          description: 'Raise PIPELINE_CONCURRENCY or add worker replicas.'
+
+      - alert: RunDurationDegraded
+        expr: |
+          histogram_quantile(0.9, sum(rate(forge_run_duration_seconds_bucket[30m])) by (le))
+            > 900
+        for: 20m
+        labels:
+          severity: info
+        annotations:
+          summary: 'p90 run duration exceeds 15 minutes'
+          description: 'Check forge_stage_duration_seconds to find the slow stage.'
+
+      - alert: WorkerOrApiDown
+        expr: up{job="artisan-forge-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Artisan Forge API is not responding to scrapes'

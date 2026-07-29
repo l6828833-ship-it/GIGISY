@@ -1,0 +1,409 @@
+// Artisan Forge — data model.
+//
+// Design notes worth knowing before changing anything here:
+//
+// · CompetitorListing / ListingSnapshot are split deliberately. The scrape feed
+//   overwrites current metrics, but momentum is a *derivative* — you cannot
+//   compute "favourites growth" from a single row. Snapshots are append-only so
+//   velocity becomes computable after the second scrape.
+//
+// · PipelineRun / PipelineStage model the run as a state machine rather than a
+//   log. A stage row carries its own attempt count and output, so a run that
+//   died at `canva` can be resumed from exactly there instead of regenerating
+//   (and re-paying for) ten images.
+//
+// · GeneratedAsset stores bytes on disk and only the path in Postgres. A
+//   1024x1024 PNG is ~1.5MB; ten per listing across a few hundred listings will
+//   destroy query performance if held in the row.
+//
+// · ProviderToken holds OAuth material encrypted at rest. It is keyed by
+//   connector so a single row per provider is upserted.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────── Competitor intelligence ────────────────────────
+
+model CompetitorListing {
+  id        String @id @default(cuid())
+  /// Etsy's own listing id. Natural key for upserts from the scrape feed.
+  listingId String @unique
+
+  url         String?
+  title       String
+  description String? @db.Text
+
+  price         Decimal? @db.Decimal(10, 2)
+  originalPrice Decimal? @db.Decimal(10, 2)
+  currency      String?  @default("USD")
+  onSale        Boolean?
+
+  mainImage  String?
+  imageCount Int?
+
+  categoryPath        String?
+  listingCreationDate DateTime?
+
+  favoritesCount Int?
+  viewsCount     Int?
+  cartCount      Int?
+
+  isPersonalizable Boolean?
+  isDigital        Boolean?
+  productType      String?
+
+  tags       String[]
+  /// tag -> monthly search volume. Sparse and provider-specific, so Json.
+  tagVolumes Json?
+
+  estimatedSales   Int?
+  estimatedRevenue Decimal? @db.Decimal(12, 2)
+  discountPercent  Int?
+  salesGrowth      Float?
+  favoritesGrowth  Float?
+  reviewsGrowth    Float?
+  shopSalesGrowth  Float?
+  isBestSeller     Boolean?
+
+  shopName      String?
+  shopUrl       String?
+  shopTotalSales Int?
+  isStarSeller  Boolean?
+  shopAgeMonths Int?
+
+  rating      Float?
+  reviewCount Int?
+
+  daysSinceListed Int?
+  /// False when the reported listing age contradicts review volume, i.e. the
+  /// listing was renewed and Etsy reset its creation date. See core/assessAge.
+  ageReliable     Boolean? @default(true)
+
+  // Scores recomputed by our engine, not the upstream feed's.
+  demandScore         Float?
+  momentumScore       Float?
+  competitionScore    Float?
+  competitiveGapScore Float?
+  monetizationScore   Float?
+  executionQuality    Float?
+  opportunityScore    Float?
+  scoreConfidence     Float?
+
+  /// Full untouched scrape row, so a scoring change can be replayed against
+  /// historical data without re-scraping.
+  raw Json?
+
+  firstScrapedAt DateTime @default(now())
+  lastScrapedAt  DateTime @updatedAt
+
+  snapshots      ListingSnapshot[]
+  imageAnalyses  ImageAnalysis[]
+  niche          Niche?            @relation(fields: [nicheId], references: [id], onDelete: SetNull)
+  nicheId        String?
+
+  @@index([opportunityScore(sort: Desc)])
+  @@index([nicheId])
+  @@index([shopName])
+  @@index([lastScrapedAt])
+}
+
+/// Append-only metric history. Momentum is impossible without this.
+model ListingSnapshot {
+  id        String @id @default(cuid())
+  listing   CompetitorListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  listingId String
+
+  capturedAt DateTime @default(now())
+
+  price            Decimal? @db.Decimal(10, 2)
+  favoritesCount   Int?
+  reviewCount      Int?
+  estimatedSales   Int?
+  estimatedRevenue Decimal? @db.Decimal(12, 2)
+  rating           Float?
+  imageCount       Int?
+  tagCount         Int?
+
+  @@unique([listingId, capturedAt])
+  @@index([listingId, capturedAt(sort: Desc)])
+}
+
+/// A clustered market segment. Blueprints target one of these.
+model Niche {
+  id        String @id @default(cuid())
+  /// Deterministic hash of the cluster signature; stable across re-analysis.
+  clusterId String @unique
+  label     String
+  signature String[]
+
+  meanOpportunity        Float?
+  meanDemand             Float?
+  estimatedMonthlyRevenue Decimal? @db.Decimal(12, 2)
+  recommendedPrice       Decimal? @db.Decimal(10, 2)
+  topTags                String[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  listings CompetitorListing[]
+  products Product[]
+}
+
+/// Model-produced read of a competitor's primary image.
+model ImageAnalysis {
+  id        String @id @default(cuid())
+  listing   CompetitorListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  listingId String
+
+  imageUrl        String
+  width           Int?
+  height          Int?
+  bytes           Int?
+  composition     String? @db.Text
+  typography      String? @db.Text
+  palette         String[]
+  mockupStyle     String?
+  textOverlay     String?
+  takeaways       String[]
+  scrollStopScore Int?
+  model           String?
+  error           String?
+
+  analyzedAt DateTime @default(now())
+
+  @@index([listingId])
+}
+
+// ─────────────────────────── Products we generate ───────────────────────────
+
+enum ProductStatus {
+  PLANNED
+  GENERATING
+  READY
+  PUBLISHED
+  FAILED
+  ARCHIVED
+}
+
+model Product {
+  id String @id @default(cuid())
+  /// Deterministic blueprint hash. Idempotency key — a retried run reuses the
+  /// same Product row instead of creating a duplicate Etsy listing.
+  blueprintId String @unique
+
+  status ProductStatus @default(PLANNED)
+
+  briefPrompt   String  @db.Text
+  briefStyle    String?
+  briefAudience String?
+
+  niche   Niche?  @relation(fields: [nicheId], references: [id], onDelete: SetNull)
+  nicheId String?
+
+  // Generated SEO
+  title               String  @db.VarChar(140)
+  description         String  @db.Text
+  metaSnippet         String?
+  primaryKeyphrase    String?
+  secondaryKeyphrases String[]
+  tags                String[]
+  materials           String[]
+  addressedVolume     BigInt?
+  /// Rationale per tag, for the UI's "why this tag" panel.
+  tagRationale        Json?
+
+  price          Decimal @db.Decimal(10, 2)
+  compareAtPrice Decimal? @db.Decimal(10, 2)
+  currency       String  @default("USD")
+
+  projectedOpportunity Float?
+  /// Competitors this product was designed to displace.
+  targets              Json?
+
+  // Canva
+  canvaBrandTemplateId String?
+  canvaDesignId        String?
+  canvaEditUrl         String?
+  canvaExportUrls      String[]
+
+  // Etsy
+  etsyListingId Int?
+  etsyState     String?
+  etsyUrl       String?
+  publishedAt   DateTime?
+
+  /// The full ProductBlueprint, so a stage can resume without recomputation.
+  blueprint Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  assets GeneratedAsset[]
+  runs   PipelineRun[]
+
+  @@index([status])
+  @@index([nicheId])
+  @@index([etsyListingId])
+  @@index([createdAt(sort: Desc)])
+}
+
+enum AssetKind {
+  IMAGE
+  CANVA_EXPORT
+  DIGITAL_FILE
+}
+
+model GeneratedAsset {
+  id        String @id @default(cuid())
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId String
+
+  kind AssetKind
+  /// Etsy image slot / rank, 1-based. Null for non-image assets.
+  slot Int?
+  role String?
+
+  /// Filesystem path. Bytes deliberately live outside Postgres.
+  path     String
+  mimeType String
+  bytes    Int
+  width    Int?
+  height   Int?
+
+  /// SHA-256 of the contents. Lets a retry skip regenerating an identical image.
+  checksum String?
+
+  prompt        String? @db.Text
+  revisedPrompt String? @db.Text
+  model         String?
+
+  /// Etsy's id once uploaded, so a partial publish can be resumed.
+  etsyImageId Int?
+  etsyFileId  Int?
+
+  createdAt DateTime @default(now())
+
+  @@unique([productId, kind, slot])
+  @@index([productId])
+  @@index([checksum])
+}
+
+// ─────────────────────────── Pipeline state machine ─────────────────────────
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  PARTIAL
+  FAILED
+  CANCELLED
+}
+
+enum StageStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  SKIPPED
+  BLOCKED
+}
+
+model PipelineRun {
+  id String @id @default(cuid())
+
+  /// Groups the runs created by one "make me N products" request.
+  batchId String
+
+  status RunStatus @default(QUEUED)
+
+  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId String?
+
+  requestedCount Int?
+  dryRun         Boolean @default(true)
+
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  durationMs Int?
+
+  /// Aggregate spend, so cost per listing is visible in the dashboard.
+  costCents Int?
+
+  error    String? @db.Text
+  warnings String[]
+
+  stages PipelineStage[]
+
+  @@index([batchId])
+  @@index([status])
+  @@index([startedAt(sort: Desc)])
+}
+
+model PipelineStage {
+  id    String @id @default(cuid())
+  run   PipelineRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  runId String
+
+  /// ingest | research | vision | blueprint | imagegen | canva | copy | assemble | publish
+  stage  String
+  status StageStatus @default(PENDING)
+
+  attempt     Int  @default(0)
+  maxAttempts Int  @default(4)
+
+  startedAt  DateTime?
+  finishedAt DateTime?
+  durationMs Int?
+
+  /// Stage output, used to resume a later stage without re-running this one.
+  output Json?
+
+  errorMessage   String? @db.Text
+  errorCode      String?
+  errorRetryable Boolean?
+  /// Set when a credential is absent — a configuration state, not a failure.
+  blockedReason  String?
+
+  costCents Int?
+
+  @@unique([runId, stage])
+  @@index([runId])
+  @@index([status])
+}
+
+// ─────────────────────────── Credentials ────────────────────────────────────
+
+model ProviderToken {
+  /// 'canva' | 'etsy'
+  connector String @id
+
+  /// AES-256-GCM ciphertext of {"access","refresh"} as a single envelope.
+  ///
+  /// Both secrets share one envelope on purpose. Sealing them separately would
+  /// need two IV/tag pairs, and reusing a single IV across two ciphertexts under
+  /// GCM is a key-recovery vulnerability, not just a weakness. One envelope also
+  /// makes the pair atomically consistent: a rotated refresh token can never be
+  /// persisted alongside a stale access token.
+  payloadEnc String @db.Text
+  /// Random per-write 96-bit nonce, base64. Never reused.
+  iv         String
+  /// GCM authentication tag, base64. A tampered row fails to decrypt.
+  authTag    String
+
+  expiresAt DateTime
+  scope     String?
+  tokenType String   @default("Bearer")
+
+  /// Etsy shop id / Canva user id, for display.
+  accountRef String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

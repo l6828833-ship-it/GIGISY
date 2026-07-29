@@ -1,0 +1,152 @@
+{
+  "title": "Artisan Forge — Pipeline Health",
+  "uid": "artisan-forge",
+  "tags": ["artisan-forge"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Runs by outcome (6h)",
+      "description": "PARTIAL means a stage was blocked on a missing credential, not that anything broke.",
+      "gridPos": { "h": 5, "w": 8, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum by (status) (increase(forge_runs_finished_total[6h]))",
+          "legendFormat": "{{status}}"
+        }
+      ],
+      "options": { "colorMode": "value", "graphMode": "none" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Listings published (6h)",
+      "gridPos": { "h": 5, "w": 8, "x": 8, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum by (state) (increase(forge_listings_published_total[6h]))",
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Estimated spend (6h)",
+      "description": "Approximate provider cost, in dollars, from the model in metrics.ts.",
+      "gridPos": { "h": 5, "w": 8, "x": 16, "y": 0 },
+      "targets": [
+        { "expr": "sum(increase(forge_estimated_cost_cents_total[6h])) / 100" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "currencyUSD", "decimals": 2 } }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Stage outcomes per second",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "targets": [
+        {
+          "expr": "sum by (stage, status) (rate(forge_stage_results_total[5m]))",
+          "legendFormat": "{{stage}} · {{status}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Stage duration (p90)",
+      "description": "Where the time in a run actually goes. imagegen normally dominates.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.9, sum by (le, stage) (rate(forge_stage_duration_seconds_bucket[10m])))",
+          "legendFormat": "{{stage}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Provider latency (p95)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, connector) (rate(forge_external_request_duration_seconds_bucket[10m])))",
+          "legendFormat": "{{connector}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Provider request outcomes",
+      "description": "Watch for http_429 (rate limited) and http_401 (expired token).",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "targets": [
+        {
+          "expr": "sum by (connector, outcome) (rate(forge_external_requests_total[5m]))",
+          "legendFormat": "{{connector}} · {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Queue depth",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 21 },
+      "targets": [
+        {
+          "expr": "forge_queue_depth",
+          "legendFormat": "{{queue}} · {{state}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Images generated",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 21 },
+      "targets": [
+        {
+          "expr": "sum by (quality) (rate(forge_images_generated_total[10m]))",
+          "legendFormat": "{{quality}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "bargauge",
+      "title": "Capability readiness",
+      "description": "1 = all credentials present. A zero here is why a stage reports BLOCKED.",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 21 },
+      "targets": [
+        { "expr": "forge_provider_ready", "legendFormat": "{{capability}}" }
+      ],
+      "fieldConfig": { "defaults": { "max": 1, "min": 0 } }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Quality guards: validation + copy rejections",
+      "description": "Non-zero means our own generator or the LLM is producing unusable output. Listings stay safe (deterministic copy is shipped) but quality is degraded.",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 28 },
+      "targets": [
+        {
+          "expr": "sum by (code) (rate(forge_validation_rejections_total[15m]))",
+          "legendFormat": "etsy validation · {{code}}"
+        },
+        {
+          "expr": "sum by (reason) (rate(forge_copy_rejections_total[15m]))",
+          "legendFormat": "copy rejected · {{reason}}"
+        }
+      ]
+    }
+  ]
+}

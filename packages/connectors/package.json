@@ -1,0 +1,25 @@
+{
+  "name": "@artisan-forge/connectors",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Typed clients for OpenAI gpt-image, Canva Connect Autofill, Etsy Open API v3 and LLM copywriting.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "rm -rf dist *.tsbuildinfo"
+  },
+  "dependencies": {
+    "@artisan-forge/core": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

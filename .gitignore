@@ -1,0 +1,32 @@
+node_modules/
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Generated + downloaded pipeline artifacts
+artifacts/
+data/cache/
+data/downloads/
+data/out/
+!data/samples/
+
+# Prisma
+packages/db/generated/
+
+# Logs / OS
+*.log
+npm-debug.log*
+.DS_Store
+coverage/
+.grafana-data/
+.pgdata/
+
+# Local typecheck harness (stands in for uninstallable @types/node)
+.typecheck/

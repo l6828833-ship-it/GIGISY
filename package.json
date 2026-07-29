@@ -1,0 +1,33 @@
+{
+  "name": "artisan-forge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Artisan Forge - AI-Powered Digital Product Automation Factory",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "analyze": "node --experimental-strip-types scripts/analyze.ts",
+    "plan": "node --experimental-strip-types scripts/plan-batch.ts",
+    "test:core": "node --experimental-strip-types scripts/test-core.ts",
+    "typecheck": "tsc -b packages/core packages/connectors",
+    "dev": "npm run dev --workspaces --if-present",
+    "dev:api": "npm run dev -w @artisan-forge/api",
+    "dev:worker": "npm run dev -w @artisan-forge/worker",
+    "dev:web": "npm run dev -w @artisan-forge/web",
+    "db:generate": "prisma generate --schema packages/db/prisma/schema.prisma",
+    "db:migrate": "prisma migrate dev --schema packages/db/prisma/schema.prisma",
+    "db:push": "prisma db push --schema packages/db/prisma/schema.prisma",
+    "infra:up": "docker compose up -d",
+    "infra:down": "docker compose down"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "prisma": "^6.1.0",
+    "typescript": "^5.7.2"
+  }
+}
