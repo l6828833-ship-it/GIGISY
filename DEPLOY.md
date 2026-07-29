@@ -23,45 +23,94 @@ services at all.
 
 ---
 
-## Decide which architecture you are running
+## The answer: delete `worker` and `api`. Deploy one scheduled job.
 
-### Option A — lean (recommended for a one-operator shop)
+Not one always-on service — one **cron job**. It runs for a couple of minutes,
+publishes the day's batch, and exits.
 
-**Deploy nothing. Delete the `api` and `worker` services.**
-
-The publisher is a scheduled script. It needs no server, no queue and no database:
-
-```bash
-npm run auth etsy                    # once, ever
-npm run csv                          # plan the catalogue
-npm run publish -- --count 15 --live # daily
+```
+  BEFORE                          AFTER
+  ┌──────────┐ ┌──────────┐       ┌─────────────────────┐
+  │ api      │ │ worker   │       │ publisher (cron)    │
+  │ always-on│ │ always-on│  -->  │ ~2 min/day, exits   │
+  └──────────┘ └──────────┘       └─────────────────────┘
+  ┌──────────┐ + Postgres         + one persistent volume
+  │ web      │ + Redis
+  └──────────┘
 ```
 
-`npm run auth` runs a one-shot loopback listener to catch the OAuth redirect, then
-writes an **encrypted** token file. The publisher refreshes from that file
-indefinitely, which is what removes the API and database from the picture.
+### Why this is not a compromise
 
-Run it as a scheduled job — GitHub Actions on a cron, a Railway cron service, or
-`crontab` on any box. Requirements:
+The publisher needs **no `npm install` and no build**. The four packages it uses
+have zero runtime dependencies and Node runs their TypeScript directly, so the
+whole deployable surface is ~670KB of source. There is nothing for a server to
+serve and nothing to keep warm.
 
-| Need | Why |
+`api` and `worker` existed for two reasons, and both are gone:
+
+| Reason | Status |
 | --- | --- |
-| A persistent volume or secret for `data/.tokens.json` | The refresh token must survive between runs |
-| `ENCRYPTION_KEY` | Decrypts the token file. Same value every run, or you must re-authorise |
-| `ETSY_KEYSTRING`, `ETSY_SHARED_SECRET`, `ETSY_SHOP_ID` | Etsy API access |
-| ~2 minutes of CPU per 15 listings | Rendering PDFs and images |
+| Somewhere for the OAuth redirect to land | `npm run auth etsy` runs a one-shot loopback listener |
+| Somewhere to persist the refresh token | Encrypted token file on the volume |
+| A queue to run stages with retries | The publisher is one pass per SKU and the ledger makes reruns safe |
 
-Keep the `web` service only if you want the dashboard. It is read-only and calls
-the API, so with the API deleted it will show "API unreachable" — which is
-accurate. Delete it too unless you are running Option B.
+Keep `web` only if you want the dashboard. It is read-only and calls the API, so
+with the API deleted it will report "API unreachable" — accurate, but useless.
+Delete it too.
 
-**Cost: one scheduled job, a few minutes a day.**
+### Deploy it
 
-### Option B — full platform
+A `Dockerfile` is included and builds offline — no registry, no install step.
 
-Deploy all three when several people share the shop, when you want live pipeline
-monitoring, or when a batch can fail halfway and needs operator intervention.
-Requires Postgres and Redis alongside.
+```bash
+docker build -t artisan-forge .
+docker run --rm \
+  -v artisan-forge-data:/app/data \
+  -e ENCRYPTION_KEY=... \
+  -e ETSY_KEYSTRING=... -e ETSY_SHARED_SECRET=... -e ETSY_SHOP_ID=... \
+  -e OPENAI_API_KEY=... \
+  -e LISTINGS_PER_RUN=15 \
+  -e DRY_RUN=false \
+  artisan-forge
+```
+
+On your host: create **one** service from this Dockerfile, attach a volume at
+`/app/data`, and give it a daily schedule. On Railway that is a cron service; on
+Render a Cron Job; on Fly a scheduled machine; on any box, `crontab`.
+
+### The volume is not optional
+
+`/app/data` holds three things that must survive between runs:
+
+| Path | Loses what if ephemeral |
+| --- | --- |
+| `.tokens.json` | The encrypted refresh token — you re-authorise every run |
+| `ledger.json` | The record of what is published — **every SKU republishes** |
+| `artifacts/_plates` | The shared scene plates — the $0.40 one-time cost becomes $0.40 per run |
+
+The ledger is the important one. It is what makes a rerun safe, and losing it
+means duplicate listings rather than a clean retry.
+
+### First run, in order
+
+```bash
+npm run auth etsy                     # once. Writes the encrypted token.
+npm run csv                           # plan 200 SKUs, inspect the CSV
+npm run publish -- --count 3          # dry run: renders everything, sends nothing
+npm run publish -- --count 15 --live  # then schedule this
+```
+
+`DRY_RUN` defaults to `true` and live publishing needs both `DRY_RUN=false` and
+`--live`. With no token the job refuses up front and tells you to run `auth`,
+rather than failing halfway through a batch.
+
+---
+
+## If you want the full platform instead
+
+Deploy all three services when more than one person shares the shop, when you want
+live pipeline monitoring, or when a half-failed batch needs operator intervention.
+It needs Postgres and Redis alongside. The per-service settings are below.
 
 ---
 

@@ -283,7 +283,10 @@ refreshes from it indefinitely. That is what removes the API service and the
 database from this path — previously the only persistent token store was Postgres,
 so publishing live meant deploying three services to hold one refresh token.
 
-See [DEPLOY.md](./DEPLOY.md) for which services to actually run.
+**Deploying it: one scheduled job, not three services.** A `Dockerfile` is
+included that builds offline with no install step — ~670KB of source on the base
+image. Attach a volume at `/app/data` and give it a daily schedule. See
+[DEPLOY.md](./DEPLOY.md).
 
 State lives in `data/out/ledger.json` — the only thing you need to back up. It
 makes the command idempotent: a SKU already published is never published twice,

@@ -1,0 +1,28 @@
+# The scheduled publisher needs four packages, the scripts and the sample corpus.
+# Everything else only exists for the queue-based platform.
+
+node_modules
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+.typecheck
+
+# The platform services, deliberately excluded from the lean image.
+apps
+packages/db
+infra
+docker-compose.yml
+
+# Generated output and local state — must come from the mounted volume, never
+# baked into the image.
+data/out
+artifacts
+data/.tokens.json
+.tokens.json
+
+.git
+.github
+.env
+.env.*
+!.env.example
+*.md

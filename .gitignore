@@ -34,3 +34,4 @@ coverage/
 # Encrypted OAuth tokens — never commit, even encrypted
 data/.tokens.json
 .tokens.json
+.dockersim/

@@ -61,7 +61,11 @@ const dryRun = has('dry-run') || !has('live');
 const imageSize = Number(flag('image-size', '2000'));
 const csvPath = flag('csv');
 const OUT = flag('out', 'data/out/publish')!;
-const LEDGER = join('data/out', 'ledger.json');
+// Configurable because it must live on the persistent volume. It resolves to
+// /app/data/out/ledger.json under the container's WORKDIR by default, but
+// relying on that coincidence would break the moment WORKDIR changed — and the
+// failure mode is silent republishing of every SKU.
+const LEDGER = process.env.LEDGER_FILE ?? join('data/out', 'ledger.json');
 
 mkdirSync(OUT, { recursive: true });
 mkdirSync('data/out', { recursive: true });
