@@ -53,6 +53,19 @@ export {
 
 export { FileTokenPersistence } from './file-tokens.ts';
 
+export { deriveKey, open, seal, type SealedBox } from './envelope.ts';
+
+export {
+  SETTING_FIELDS,
+  SettingsStore,
+  maskSecret,
+  validateSettings,
+  type DescribedField,
+  type FieldKind,
+  type SettingField,
+  type ValueSource,
+} from './settings.ts';
+
 export {
   describeSource,
   inspectStorage,

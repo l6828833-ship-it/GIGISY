@@ -21,19 +21,13 @@
  * decrypt rather than silently yielding garbage we then send to a provider.
  */
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { deriveKey, open, seal, type SealedBox } from './envelope.ts';
 import type { ConnectorName } from './errors.ts';
 import type { OAuthTokens, TokenPersistence } from './oauth.ts';
 
-const ALGORITHM = 'aes-256-gcm';
-const IV_BYTES = 12;
-
-interface StoredRecord {
-  iv: string;
-  authTag: string;
-  payload: string;
+interface StoredRecord extends SealedBox {
   expiresAt: number;
   scope?: string;
   tokenType: string;
@@ -43,16 +37,6 @@ interface StoredRecord {
 interface TokenFile {
   version: 1;
   records: Partial<Record<ConnectorName, StoredRecord>>;
-}
-
-/**
- * Derives a 32-byte key. A 64-char hex secret is used directly; anything else is
- * hashed, so a short or non-hex value still yields a valid key length rather than
- * crashing with secrets already in flight.
- */
-function deriveKey(secret: string): Buffer {
-  if (/^[0-9a-f]{64}$/i.test(secret)) return Buffer.from(secret, 'hex');
-  return createHash('sha256').update(secret).digest();
 }
 
 export class FileTokenPersistence implements TokenPersistence {
@@ -136,19 +120,9 @@ export class FileTokenPersistence implements TokenPersistence {
     const record = this.read().records[connector];
     if (!record) return null;
 
-    const decipher = createDecipheriv(
-      ALGORITHM,
-      this.key,
-      Buffer.from(record.iv, 'base64'),
-    );
-    decipher.setAuthTag(Buffer.from(record.authTag, 'base64'));
-
     let plaintext: string;
     try {
-      plaintext = Buffer.concat([
-        decipher.update(Buffer.from(record.payload, 'base64')),
-        decipher.final(),
-      ]).toString('utf8');
+      plaintext = open(this.key, record);
     } catch (err) {
       throw new Error(
         `Could not decrypt the stored ${connector} token. This almost always means ` +
@@ -169,24 +143,15 @@ export class FileTokenPersistence implements TokenPersistence {
   }
 
   async save(connector: ConnectorName, tokens: OAuthTokens): Promise<void> {
-    // Both secrets share one envelope. Sealing them separately would need two
-    // IVs, and reusing a single IV across two GCM ciphertexts is a key-recovery
-    // vulnerability, not merely a weakness.
-    const iv = randomBytes(IV_BYTES);
-    const cipher = createCipheriv(ALGORITHM, this.key, iv);
-    const payload = Buffer.concat([
-      cipher.update(
-        JSON.stringify({ access: tokens.accessToken, refresh: tokens.refreshToken ?? null }),
-        'utf8',
-      ),
-      cipher.final(),
-    ]);
+    // Both secrets share one envelope, so one IV covers both.
+    const box = seal(
+      this.key,
+      JSON.stringify({ access: tokens.accessToken, refresh: tokens.refreshToken ?? null }),
+    );
 
     const file = this.read();
     file.records[connector] = {
-      iv: iv.toString('base64'),
-      authTag: cipher.getAuthTag().toString('base64'),
-      payload: payload.toString('base64'),
+      ...box,
       expiresAt: tokens.expiresAt,
       scope: tokens.scope,
       tokenType: tokens.tokenType,

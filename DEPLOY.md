@@ -134,27 +134,67 @@ If `Resolved from` says `default (no volume)`, state is going to the container
 filesystem. Runs will appear to succeed and republish everything after a redeploy.
 The status page raises this as a warning rather than leaving you to notice.
 
-### Authorise once, via a variable
+### Authorise from the browser
 
-No file copying. Authorise locally, print the refresh token, paste it into Railway:
+The service serves a settings page at `/settings`. Connecting Etsy is a button
+there — no shell, no local install, no token to copy.
+
+Two variables must be set first, and neither can live in the settings file itself:
+
+| Variable | Why it cannot be a setting |
+| --- | --- |
+| `ENCRYPTION_KEY` | It is what decrypts the settings file. |
+| `ADMIN_PASSWORD` | It guards the page that would edit it. |
 
 ```bash
-npm run auth etsy                        # opens the consent screen
+openssl rand -hex 32   # a fine source for either
+```
+
+Without `ADMIN_PASSWORD` the settings routes refuse to serve at all. That is
+deliberate: the page holds live API keys and can connect a shop, and on a public
+URL an unauthenticated key editor is worse than having no settings page.
+
+Then:
+
+1. Open `https://<your-domain>/settings` and sign in.
+2. Enter the Etsy **Keystring** and **Shared secret** from
+   [Your Apps](https://www.etsy.com/developers/your-apps), plus your numeric shop
+   ID. Save.
+3. Copy the callback URL the page displays — `https://<your-domain>/oauth/etsy/callback`
+   — and add it to your Etsy app's callback URLs. Etsy compares it character for
+   character; a mismatch refuses the exchange *after* you approve, which looks
+   like the button is broken.
+4. Press **Connect with Etsy**, approve, and you are returned to the page.
+
+The token is written encrypted to the volume, so it survives redeploys and every
+later refresh updates it in place.
+
+Settings take precedence over host variables, and the page labels anything still
+coming from a variable, so an override is never silent.
+
+#### Fallbacks
+
+`ETSY_REFRESH_TOKEN` still works as a bootstrap: set it and the service seeds its
+token store on first boot. Useful for restoring a known-good token without
+clicking through consent again.
+
+There is also a CLI, which reads the same settings file:
+
+```bash
+npm run auth etsy -- --manual               # paste the redirect back by hand
 npm run auth etsy -- --show-refresh-token   # prints ETSY_REFRESH_TOKEN=...
 ```
 
-Set that as `ETSY_REFRESH_TOKEN` in the service variables. On first boot the
-service seeds its encrypted token store from it, exchanges it for a live pair, and
-writes the result to the volume. **The variable is a bootstrap, not the source of
-truth** — every later refresh updates the volume file, so a rotated token cannot
-leave the variable stale and break a cold start.
+`--manual` exists because a loopback listener cannot receive the redirect from
+inside a container: the provider sends *your browser* to 127.0.0.1, which is your
+own machine. It is selected automatically when a container is detected. The
+settings page is the better route on a deployed service; this is for local work.
 
-`ENCRYPTION_KEY` must still be set, and must not change between deploys, or the
-stored token cannot be decrypted.
+Note the `--`. Without it, npm claims `--show-refresh-token` as its own flag and
+the script never sees it.
 
-Getting a token *file* onto a volume needs `railway ssh` or a throwaway container.
-A refresh token is one opaque string, so a variable is both easier and less
-error-prone.
+`ENCRYPTION_KEY` must not change between deploys, or nothing already stored can be
+decrypted.
 
 ### How to tell whether the volume is really working
 

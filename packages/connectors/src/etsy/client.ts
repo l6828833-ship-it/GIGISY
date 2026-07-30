@@ -46,9 +46,6 @@ import {
   type TokenPersistence,
 } from '../oauth.ts';
 
-const ETSY_AUTH_URL = 'https://www.etsy.com/oauth/connect';
-const ETSY_TOKEN_URL = 'https://api.etsy.com/v3/public/oauth/token';
-
 /** Minimum scopes to create, illustrate and publish listings. */
 export const ETSY_SCOPES = [
   'listings_r',
@@ -102,7 +99,7 @@ export class EtsyClient {
     this.config = config;
     this.exchangeConfig = {
       connector: 'etsy',
-      tokenUrl: ETSY_TOKEN_URL,
+      tokenUrl: config.etsy.tokenUrl,
       clientId: config.etsy.keystring ?? '',
       redirectUri: config.etsy.redirectUri,
       // Etsy's token endpoint takes client_id in the form body, not Basic auth.
@@ -138,7 +135,7 @@ export class EtsyClient {
       code_challenge: pkce.codeChallenge,
       code_challenge_method: 'S256',
     });
-    return { url: `${ETSY_AUTH_URL}?${params}`, codeVerifier: pkce.codeVerifier, state };
+    return { url: `${this.config.etsy.authUrl}?${params}`, codeVerifier: pkce.codeVerifier, state };
   }
 
   async completeAuthorization(code: string, codeVerifier: string): Promise<OAuthTokens> {

@@ -33,8 +33,10 @@ import {
   CanvaClient,
   EtsyClient,
   FileTokenPersistence,
+  SettingsStore,
   loadConfig,
   verifyState,
+  type EnvLike,
 } from '../packages/connectors/src/index.ts';
 
 const argv = process.argv.slice(2);
@@ -44,7 +46,28 @@ const showRefresh = argv.includes('--show-refresh-token');
 const forceManual = argv.includes('--manual');
 const forceListen = argv.includes('--listen');
 
-const config = loadConfig();
+/**
+ * Credentials may have been entered on the settings page rather than set as host
+ * variables, so this reads through the same overlay the server uses. Without it,
+ * someone who configured the app in the browser and then dropped to a shell would
+ * be told ETSY_KEYSTRING was missing while the status page showed it present.
+ *
+ * ETSY_REDIRECT_URI is deliberately not an editable setting, so the loopback
+ * default that this flow depends on is unaffected.
+ */
+const dataDirForSettings =
+  process.env.RAILWAY_VOLUME_MOUNT_PATH ?? process.env.DATA_DIR ?? 'data';
+let envSource: EnvLike = process.env;
+try {
+  envSource = new SettingsStore(
+    process.env.SETTINGS_FILE ?? `${dataDirForSettings}/settings.json`,
+  ).overlay();
+} catch {
+  // No encryption key, or an unreadable file. The environment alone is a valid
+  // configuration, so this is not worth interrupting the flow for.
+}
+
+const config = loadConfig(envSource);
 const stateSecret =
   process.env.OAUTH_STATE_SECRET ?? process.env.ENCRYPTION_KEY ?? '';
 

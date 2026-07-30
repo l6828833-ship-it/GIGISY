@@ -9,22 +9,7 @@
  */
 
 import { MissingCredentialError, type ConnectorName } from './errors.ts';
-
-const env = (key: string): string | undefined => {
-  const v = process.env[key];
-  return v && v.trim() ? v.trim() : undefined;
-};
-
-const bool = (key: string, fallback: boolean): boolean => {
-  const v = env(key)?.toLowerCase();
-  if (v === undefined) return fallback;
-  return v === 'true' || v === '1' || v === 'yes';
-};
-
-const int = (key: string, fallback: number): number => {
-  const v = Number(env(key));
-  return Number.isFinite(v) ? v : fallback;
-};
+import type { EnvLike } from './volume.ts';
 
 export interface ForgeConfig {
   nodeEnv: string;
@@ -48,6 +33,8 @@ export interface ForgeConfig {
     clientId?: string;
     clientSecret?: string;
     redirectUri: string;
+    authUrl: string;
+    tokenUrl: string;
     defaultBrandTemplateId?: string;
     baseUrl: string;
   };
@@ -55,6 +42,8 @@ export interface ForgeConfig {
     keystring?: string;
     sharedSecret?: string;
     redirectUri: string;
+    authUrl: string;
+    tokenUrl: string;
     shopId?: string;
     defaultTaxonomyId: number;
     publishState: 'draft' | 'active';
@@ -68,7 +57,31 @@ export interface ForgeConfig {
   };
 }
 
-export function loadConfig(): ForgeConfig {
+/**
+ * Reads configuration from a source of environment-shaped values.
+ *
+ * The source is a parameter rather than a direct `process.env` read so the
+ * browser-editable settings on the volume can be layered over the host's
+ * variables and handed in as one merged view. Callers that pass nothing keep the
+ * previous behaviour exactly, which is what lets the CLI scripts stay untouched.
+ */
+export function loadConfig(source: EnvLike = process.env): ForgeConfig {
+  const env = (key: string): string | undefined => {
+    const v = source[key];
+    return v && v.trim() ? v.trim() : undefined;
+  };
+
+  const bool = (key: string, fallback: boolean): boolean => {
+    const v = env(key)?.toLowerCase();
+    if (v === undefined) return fallback;
+    return v === 'true' || v === '1' || v === 'yes';
+  };
+
+  const int = (key: string, fallback: number): number => {
+    const v = Number(env(key));
+    return Number.isFinite(v) ? v : fallback;
+  };
+
   const publishState = env('ETSY_PUBLISH_STATE') === 'active' ? 'active' : 'draft';
   const copyProvider = env('COPY_PROVIDER') === 'openai' ? 'openai' : 'anthropic';
 
@@ -96,6 +109,8 @@ export function loadConfig(): ForgeConfig {
       clientId: env('CANVA_CLIENT_ID'),
       clientSecret: env('CANVA_CLIENT_SECRET'),
       redirectUri: env('CANVA_REDIRECT_URI') ?? 'http://127.0.0.1:4000/oauth/canva/callback',
+      authUrl: env('CANVA_AUTH_URL') ?? 'https://www.canva.com/api/oauth/authorize',
+      tokenUrl: env('CANVA_TOKEN_URL') ?? 'https://api.canva.com/rest/v1/oauth/token',
       defaultBrandTemplateId: env('CANVA_DEFAULT_BRAND_TEMPLATE_ID'),
       baseUrl: env('CANVA_BASE_URL') ?? 'https://api.canva.com/rest/v1',
     },
@@ -103,6 +118,12 @@ export function loadConfig(): ForgeConfig {
       keystring: env('ETSY_KEYSTRING'),
       sharedSecret: env('ETSY_SHARED_SECRET'),
       redirectUri: env('ETSY_REDIRECT_URI') ?? 'http://127.0.0.1:4000/oauth/etsy/callback',
+      // Overridable so the authorisation round trip can be exercised against a
+      // stub. Environment-only and deliberately absent from SETTING_FIELDS: a
+      // token endpoint that could be repointed from the settings page would let
+      // anyone who reached that page harvest the app credentials.
+      authUrl: env('ETSY_AUTH_URL') ?? 'https://www.etsy.com/oauth/connect',
+      tokenUrl: env('ETSY_TOKEN_URL') ?? 'https://api.etsy.com/v3/public/oauth/token',
       shopId: env('ETSY_SHOP_ID'),
       defaultTaxonomyId: int('ETSY_DEFAULT_TAXONOMY_ID', 1249),
       publishState,

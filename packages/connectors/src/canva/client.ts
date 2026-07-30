@@ -33,8 +33,6 @@ import {
   type TokenPersistence,
 } from '../oauth.ts';
 
-const CANVA_AUTH_URL = 'https://www.canva.com/api/oauth/authorize';
-const CANVA_TOKEN_URL = 'https://api.canva.com/rest/v1/oauth/token';
 
 /** Minimum scopes for the Autofill pipeline. */
 export const CANVA_SCOPES = [
@@ -87,7 +85,7 @@ export class CanvaClient {
     this.config = config;
     this.exchangeConfig = {
       connector: 'canva',
-      tokenUrl: CANVA_TOKEN_URL,
+      tokenUrl: config.canva.tokenUrl,
       clientId: config.canva.clientId ?? '',
       clientSecret: config.canva.clientSecret,
       redirectUri: config.canva.redirectUri,
@@ -120,7 +118,7 @@ export class CanvaClient {
       code_challenge_method: 'S256',
       state,
     });
-    return { url: `${CANVA_AUTH_URL}?${params}`, codeVerifier: pkce.codeVerifier, state };
+    return { url: `${this.config.canva.authUrl}?${params}`, codeVerifier: pkce.codeVerifier, state };
   }
 
   async completeAuthorization(code: string, codeVerifier: string): Promise<OAuthTokens> {
