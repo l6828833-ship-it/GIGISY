@@ -140,7 +140,7 @@ No file copying. Authorise locally, print the refresh token, paste it into Railw
 
 ```bash
 npm run auth etsy                        # opens the consent screen
-npm run auth etsy --show-refresh-token   # prints ETSY_REFRESH_TOKEN=...
+npm run auth etsy -- --show-refresh-token   # prints ETSY_REFRESH_TOKEN=...
 ```
 
 Set that as `ETSY_REFRESH_TOKEN` in the service variables. On first boot the

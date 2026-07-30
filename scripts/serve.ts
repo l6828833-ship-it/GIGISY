@@ -215,6 +215,18 @@ interface SetupStep {
   blocking: boolean;
 }
 
+/** Etsy app credentials that must be present before authorisation can start. */
+const missingEtsyCredentials = (
+  ['ETSY_KEYSTRING', 'ETSY_SHARED_SECRET', 'ETSY_SHOP_ID'] as const
+).filter((k) => !process.env[k]);
+
+/**
+ * The callback URL that has to be registered on the Etsy app, byte for byte.
+ * Mirrors the default in packages/connectors/src/config.ts.
+ */
+const REDIRECT_URI =
+  process.env.ETSY_REDIRECT_URI ?? 'http://127.0.0.1:4000/oauth/etsy/callback';
+
 function buildSetup(): { steps: SetupStep[]; faults: string[] } {
   const faults: string[] = [];
 
@@ -257,14 +269,30 @@ function buildSetup(): { steps: SetupStep[]; faults: string[] } {
       blocking: false,
     },
     {
+      // Authorising cannot even begin without these, so it is its own step. The
+      // previous checklist jumped straight to "authorise Etsy", which fails with
+      // a bare "missing ETSY_KEYSTRING" for anyone who has not registered an app.
+      id: 'credentials',
+      label: 'Add your Etsy app credentials',
+      done: missingEtsyCredentials.length === 0,
+      action:
+        `Register an app at https://www.etsy.com/developers/register (self-serve, instant), ` +
+        `then copy its Keystring and Shared secret from "Your Apps" into this service's ` +
+        `variables. Still missing: ${missingEtsyCredentials.join(', ')}. ` +
+        `ETSY_SHOP_ID is the numeric id of your shop.`,
+      blocking: true,
+    },
+    {
       id: 'auth',
       label: 'Authorise Etsy',
       done: existsSync(TOKEN_FILE),
       action:
-        'Run the two commands below on your machine, then set the printed value as ' +
-        'ETSY_REFRESH_TOKEN in this service\'s variables. ENCRYPTION_KEY must match the ' +
-        'one you used locally.',
-      command: 'npm run auth etsy\nnpm run auth etsy --show-refresh-token',
+        `Open this service's shell on your host and run the command below. It prints a URL: ` +
+        `approve it in your browser, then paste the address you land on back into the shell. ` +
+        `The browser will show "site can't be reached" first — that is expected. ` +
+        `The token is written straight to ${TOKEN_FILE}, so there is no ETSY_REFRESH_TOKEN ` +
+        `to copy. Register ${REDIRECT_URI} as a callback URL on the Etsy app first.`,
+      command: 'npm run auth etsy -- --manual',
       blocking: true,
     },
     {

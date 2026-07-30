@@ -55,9 +55,18 @@ export class MissingCredentialError extends Error {
   readonly envVars: string[];
 
   constructor(connector: ConnectorName, envVars: string[]) {
+    // Where to set it depends on where this runs. Telling someone inside a
+    // deployed container to edit .env sends them to a file that is not there.
+    const deployed = Boolean(
+      process.env.RAILWAY_ENVIRONMENT ??
+        process.env.KUBERNETES_SERVICE_HOST ??
+        process.env.FLY_APP_NAME,
+    );
     super(
       `${connector}: missing required configuration (${envVars.join(', ')}). ` +
-      `Set it in .env — see .env.example.`,
+      (deployed
+        ? `Set it in this service's variables on your host.`
+        : `Set it in .env — see .env.example.`),
     );
     this.name = 'MissingCredentialError';
     this.connector = connector;

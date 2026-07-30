@@ -17,9 +17,18 @@
  * The listener closes as soon as it has the code. It is not a server you run; it
  * exists for the few seconds between clicking "allow" and the token landing on
  * disk.
+ *
+ * That loopback trick only works when the browser and this process share a
+ * machine. Run this inside a deployed container and the provider sends the
+ * operator's browser to 127.0.0.1 — their laptop, not the container — so the
+ * callback never arrives. When a container is detected the flow switches to
+ * pasting the redirect URL back by hand, which needs no inbound connectivity.
+ * Force either behaviour with --manual or --listen.
  */
 
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createInterface } from 'node:readline/promises';
 import {
   CanvaClient,
   EtsyClient,
@@ -32,6 +41,8 @@ const argv = process.argv.slice(2);
 const provider = argv.find((a) => !a.startsWith('--'));
 const showStatus = argv.includes('--status');
 const showRefresh = argv.includes('--show-refresh-token');
+const forceManual = argv.includes('--manual');
+const forceListen = argv.includes('--listen');
 
 const config = loadConfig();
 const stateSecret =
@@ -93,7 +104,8 @@ if (showStatus || !provider) {
     console.log('  Usage:');
     console.log('    npm run auth etsy                        authorise');
     console.log('    npm run auth -- --status                 show what is stored');
-    console.log('    npm run auth etsy --show-refresh-token   print the value for your host\n');
+    console.log('    npm run auth etsy -- --show-refresh-token  print the value for your host');
+    console.log('    npm run auth etsy -- --manual            paste the code back by hand\n');
   }
   process.exit(0);
 }
@@ -111,6 +123,25 @@ if (!stateSecret) {
   process.exit(1);
 }
 
+/** ─────────────────── Which flow ───────────────────────────────────────── */
+
+/**
+ * A loopback listener is only useful when the browser and this process are on
+ * the same machine. In a deployed container they are not: the provider redirects
+ * the operator's browser to 127.0.0.1, which is their own laptop, and this
+ * process waits five minutes for a callback that was never going to arrive.
+ *
+ * Detecting that is better than documenting it. `/.dockerenv` catches plain
+ * Docker; the platform variables catch hosts that run containers without it.
+ */
+const inContainer =
+  Boolean(process.env.RAILWAY_ENVIRONMENT) ||
+  Boolean(process.env.KUBERNETES_SERVICE_HOST) ||
+  Boolean(process.env.FLY_APP_NAME) ||
+  existsSync('/.dockerenv');
+
+const manual = forceManual || (inContainer && !forceListen);
+
 /** ─────────────────── Redirect URI ──────────────────────────────────────── */
 
 const redirectUri =
@@ -124,15 +155,16 @@ try {
   process.exit(1);
 }
 
-// The registered redirect must point at loopback for this to work. Both Etsy and
-// Canva accept a 127.0.0.1 redirect for exactly this kind of flow, but the URI
-// registered in their developer console has to match byte for byte.
+// Loopback is required in both flows, for different reasons. With a listener it
+// is what receives the code. With manual pasting it is what makes the code
+// *visible*: the browser fails to connect and leaves the full URL in the address
+// bar, whereas a real https redirect would navigate away and consume it.
 const isLoopback = ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
 if (!isLoopback) {
   console.error(
     `\n  ${provider.toUpperCase()}_REDIRECT_URI points at ${parsed.hostname}, not loopback.` +
-    `\n  For CLI authorisation, register a loopback redirect in the provider console` +
-    `\n  and set it here, e.g. http://127.0.0.1:4000/oauth/${provider}/callback\n`,
+    `\n  Register a loopback redirect in the provider console and set it here,` +
+    `\n  e.g. http://127.0.0.1:4000/oauth/${provider}/callback\n`,
   );
   process.exit(1);
 }
@@ -153,15 +185,146 @@ try {
   codeVerifier = built.codeVerifier;
 } catch (err) {
   console.error(`\n  ${err instanceof Error ? err.message : String(err)}\n`);
+  // A bare "missing ETSY_KEYSTRING" is only useful to someone who already knows
+  // what a keystring is and which page issues one.
+  if (err instanceof Error && err.name === 'MissingCredentialError') {
+    if (provider === 'etsy') {
+      console.error('  Register an app to get these — it is self-serve and instant:');
+      console.error('    https://www.etsy.com/developers/register\n');
+      console.error('  Then, on https://www.etsy.com/developers/your-apps :');
+      console.error('    ETSY_KEYSTRING      the app\'s "Keystring"');
+      console.error('    ETSY_SHARED_SECRET  the app\'s "Shared secret"');
+      console.error('    ETSY_SHOP_ID        your numeric shop id\n');
+      console.error(`  Add ${redirectUri} to that app's callback URLs,`);
+      console.error('  character for character, or the token exchange is refused.\n');
+    } else {
+      console.error('  Create a Canva integration at:');
+      console.error('    https://www.canva.com/developers/integrations\n');
+      console.error(`  and add ${redirectUri} as a redirect URL.\n`);
+    }
+  }
   process.exit(1);
 }
+
+/** ─────────────────── Shared completion ─────────────────────────────────── */
+
+/**
+ * Exchanges the code and reports where the token landed.
+ *
+ * `state` is optional because someone pasting a bare code by hand has no state
+ * to give. Its job is to prove a callback belongs to a request this process
+ * made; a human who just copied the code from their own address bar already
+ * establishes that, so its absence is noted rather than fatal.
+ */
+async function complete(code: string, state: string | null): Promise<void> {
+  let verifier = codeVerifier;
+  if (state) {
+    const payload = verifyState<{ connector: string; codeVerifier: string }>(
+      state,
+      stateSecret,
+    );
+    if (payload.connector !== provider) {
+      throw new Error(`State is for "${payload.connector}", not "${provider}".`);
+    }
+    verifier = payload.codeVerifier ?? codeVerifier;
+  }
+
+  const tokens = await client.completeAuthorization(code, verifier);
+  const hours = ((tokens.expiresAt - Date.now()) / 3_600_000).toFixed(1);
+
+  console.log(`\n  Connected ${provider}.`);
+  console.log(`  Access token valid for ${hours}h; refresh token stored.`);
+  console.log(`  Saved (encrypted) to ${persistence.filePath}\n`);
+
+  // Authorising from inside the container is the shortest path when a volume is
+  // mounted: the token file is already on persistent storage, so the whole
+  // ETSY_REFRESH_TOKEN round trip is unnecessary. Say so, rather than sending
+  // someone to copy a credential they do not need.
+  const volume = process.env.RAILWAY_VOLUME_MOUNT_PATH;
+  if (volume && persistence.filePath.startsWith(volume)) {
+    console.log(`  That path is on your mounted volume, so it survives redeploys.`);
+    console.log(`  You do not need to set ${provider.toUpperCase()}_REFRESH_TOKEN.\n`);
+  } else if (inContainer) {
+    console.log(`  WARNING: ${persistence.filePath} is not on a mounted volume, so this`);
+    console.log(`  token is lost on the next deploy. Either attach a volume, or run:`);
+    console.log(`    npm run auth ${provider} -- --show-refresh-token`);
+    console.log(`  and set the printed value as a service variable.\n`);
+  } else {
+    console.log(`  To use this on a host, run:`);
+    console.log(`    npm run auth ${provider} -- --show-refresh-token\n`);
+  }
+}
+
+/** ─────────────────── Manual paste flow ─────────────────────────────────── */
+
+if (manual) {
+  console.log('');
+  if (!forceManual) {
+    console.log(`  This looks like a deployed container, so your browser cannot reach`);
+    console.log(`  ${redirectUri} here. Using manual authorisation.\n`);
+  }
+  console.log(`  1. Open this URL and approve access:\n`);
+  console.log(`     ${authUrl}\n`);
+  console.log(`  2. The browser will then fail to load ${parsed.origin}`);
+  console.log(`     with "site can't be reached". That is expected — nothing is`);
+  console.log(`     listening there. The address bar still holds the code.\n`);
+  console.log(`  3. Copy the whole address from the bar and paste it here.\n`);
+
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  let pasted: string;
+  try {
+    pasted = await rl.question('  Redirect URL (or just the code): ');
+  } finally {
+    rl.close();
+  }
+
+  try {
+    // Accept a full URL, a bare query string, or the code on its own. People
+    // paste whatever their browser handed them, and guessing wrong costs another
+    // trip through the consent screen.
+    const text = pasted.trim();
+    if (!text) throw new Error('Nothing was pasted.');
+
+    let code: string;
+    let state: string | null = null;
+    const queryAt = text.indexOf('?');
+    const query =
+      queryAt >= 0 ? text.slice(queryAt + 1) : /^(code|state|error)=/.test(text) ? text : null;
+
+    if (query) {
+      const params = new URLSearchParams(query);
+      const error = params.get('error');
+      if (error) {
+        throw new Error(`${error}. ${params.get('error_description') ?? ''}`.trim());
+      }
+      const found = params.get('code');
+      if (!found) throw new Error('That address has no `code` parameter.');
+      code = found;
+      state = params.get('state');
+      if (!state) {
+        console.log('\n  Note: no `state` in what you pasted, so it could not be verified.');
+      }
+    } else if (/\s/.test(text)) {
+      throw new Error('That is neither a redirect URL nor a bare code.');
+    } else {
+      code = text;
+      console.log('\n  Note: a bare code was given, so `state` could not be verified.');
+    }
+
+    await complete(code, state);
+    process.exit(0);
+  } catch (err) {
+    console.error(`\n  ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
+}
+
+/** ─────────────────── One-shot loopback listener ────────────────────────── */
 
 console.log(`\n  Open this URL and approve access:\n`);
 console.log(`  ${authUrl}\n`);
 console.log(`  Waiting for the redirect on ${redirectUri} …`);
-console.log(`  (press Ctrl+C to cancel)\n`);
-
-/** ─────────────────── One-shot loopback listener ────────────────────────── */
+console.log(`  (press Ctrl+C to cancel, or re-run with --manual to paste the code)\n`);
 
 const html = (title: string, body: string, ok: boolean): string => `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>${title}</title></head>
@@ -214,21 +377,7 @@ const server = createServer((req, res) => {
 
   void (async () => {
     try {
-      // The signed state proves this callback came from our own request, which
-      // is what stops an attacker replaying a callback with their own code.
-      const payload = verifyState<{ connector: string; codeVerifier: string }>(
-        state,
-        stateSecret,
-      );
-      if (payload.connector !== provider) {
-        throw new Error(`State is for "${payload.connector}", not "${provider}".`);
-      }
-
-      const tokens = await client.completeAuthorization(
-        code,
-        payload.codeVerifier ?? codeVerifier,
-      );
-
+      await complete(code, state);
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(
         html(
@@ -237,12 +386,6 @@ const server = createServer((req, res) => {
           true,
         ),
       );
-
-      const hours = ((tokens.expiresAt - Date.now()) / 3_600_000).toFixed(1);
-      console.log(`  Connected ${provider}.`);
-      console.log(`  Access token valid for ${hours}h; refresh token stored.`);
-      console.log(`  Saved (encrypted) to ${persistence.filePath}\n`);
-      console.log(`  You can now run:  npm run publish -- --count 15 --live\n`);
       finish(0);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -259,8 +402,8 @@ const server = createServer((req, res) => {
 server.on('error', (err: Error & { code?: string }) => {
   if (err.code === 'EADDRINUSE') {
     console.error(
-      `\n  Port ${port} is already in use — most likely the API service is running.` +
-      `\n  Stop it, or point the redirect URI at a free port.\n`,
+      `\n  Port ${port} is already in use.` +
+      `\n  Stop whatever holds it, or re-run with --manual.\n`,
     );
   } else if (err.code === 'EACCES') {
     console.error(
