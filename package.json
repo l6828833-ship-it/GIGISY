@@ -39,7 +39,8 @@
     "build:web": "npm run build -w @artisan-forge/core && npm run build -w @artisan-forge/web",
     "auth": "node --experimental-strip-types --conditions development scripts/auth.ts",
     "link:workspaces": "mkdir -p node_modules/@artisan-forge && for p in core render imaging connectors; do ln -sfn ../../packages/$p node_modules/@artisan-forge/$p; done && echo \"Linked zero-dependency workspaces \u2014 the source-run scripts now work.\"",
-    "serve": "node --experimental-strip-types --conditions development scripts/serve.ts"
+    "serve": "node --experimental-strip-types --conditions development scripts/serve.ts",
+    "doctor": "node --experimental-strip-types --conditions development scripts/doctor.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

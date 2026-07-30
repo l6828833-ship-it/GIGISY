@@ -271,6 +271,7 @@ and images, push them to Etsy, remember what you did. That is a cron job and a
 JSON file.
 
 ```bash
+npm run doctor                       # what is missing, and what each gap blocks
 npm run auth etsy                    # once, ever — no server needed
 npm run csv                          # plan 200 SKUs -> data/out/catalogue.csv
 npm run publish -- --count 3         # dry run: renders everything, touches nothing

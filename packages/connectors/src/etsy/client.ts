@@ -112,7 +112,14 @@ export class EtsyClient {
   }
 
   get ready(): boolean {
-    return !!this.config.etsy.keystring && !!this.config.etsy.shopId;
+    return (
+      !!this.config.etsy.keystring &&
+      // Required since Feb 2026: it is half of the x-api-key value, not just an
+      // OAuth secret, so a missing one fails every request rather than only the
+      // token exchange.
+      !!this.config.etsy.sharedSecret &&
+      !!this.config.etsy.shopId
+    );
   }
 
   /** ── OAuth (PKCE) ──────────────────────────────────────────────────────── */
@@ -140,11 +147,29 @@ export class EtsyClient {
     return tokens;
   }
 
-  /** Etsy requires the app keystring *and* the user's bearer token. */
+  /**
+   * Builds the `x-api-key` value.
+   *
+   * Etsy changed this on 9 February 2026: the header now requires the keystring
+   * and the shared secret joined by a colon, where previously the keystring alone
+   * was enough. Sending only the keystring returns 401 on every endpoint, which is
+   * an unusually confusing failure because the credential looks present and
+   * correct.
+   *
+   * https://developer.etsy.com/documentation/essentials/requests
+   */
+  private apiKeyHeader(): string {
+    requireAll('etsy', {
+      ETSY_KEYSTRING: this.config.etsy.keystring,
+      ETSY_SHARED_SECRET: this.config.etsy.sharedSecret,
+    });
+    return `${this.config.etsy.keystring}:${this.config.etsy.sharedSecret}`;
+  }
+
+  /** Etsy requires the app credentials *and* the user's bearer token. */
   private async headers(extra: Record<string, string> = {}): Promise<Record<string, string>> {
-    requireAll('etsy', { ETSY_KEYSTRING: this.config.etsy.keystring });
     return {
-      'x-api-key': this.config.etsy.keystring!,
+      'x-api-key': this.apiKeyHeader(),
       Authorization: `Bearer ${await this.tokenStore.getValidAccessToken()}`,
       Accept: 'application/json',
       ...extra,
@@ -170,8 +195,9 @@ export class EtsyClient {
       `${this.config.etsy.baseUrl}/seller-taxonomy/nodes`,
       {
         method: 'GET',
-        // Public endpoint: keystring only, no user token needed.
-        headers: { 'x-api-key': this.config.etsy.keystring ?? '', Accept: 'application/json' },
+        // Public endpoint: app credentials only, no user token needed. Still
+        // requires the keystring:secret format.
+        headers: { 'x-api-key': this.apiKeyHeader(), Accept: 'application/json' },
         connector: 'etsy',
         operation: 'getSellerTaxonomy',
         rateLimiter: this.limiter,
@@ -394,6 +420,7 @@ export class EtsyClient {
 
     requireAll('etsy', {
       ETSY_KEYSTRING: this.config.etsy.keystring,
+      ETSY_SHARED_SECRET: this.config.etsy.sharedSecret,
       ETSY_SHOP_ID: this.config.etsy.shopId,
     });
 
