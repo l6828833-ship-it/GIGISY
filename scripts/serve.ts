@@ -192,25 +192,108 @@ const escape = (s: string): string =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
   );
 
-function statusPayload() {
-  const ledger = readLedger();
-  // Storage warnings come from the real inspection, not from guessing at env vars.
-  const warnings: string[] = [...storage.warnings];
+/**
+ * A remaining setup action, as opposed to a fault.
+ *
+ * The distinction matters for how the page reads. On a first deploy, "no volume
+ * attached" and "Etsy not authorised" are simply steps not yet done — rendering
+ * them as three red warnings makes a correctly-functioning deployment look broken,
+ * which is both discouraging and misleading about which items are urgent.
+ *
+ * Faults are separate: unwritable storage or storage proven ephemeral are things
+ * that are actually wrong.
+ */
+interface SetupStep {
+  id: string;
+  label: string;
+  done: boolean;
+  /** Concrete action, not a restatement of the problem. */
+  action?: string;
+  /** Copy-pasteable command, where one exists. */
+  command?: string;
+  /** Blocks live publishing entirely. */
+  blocking: boolean;
+}
 
-  if (!existsSync(TOKEN_FILE)) {
-    warnings.push(
-      `Etsy is not authorised. Set ETSY_REFRESH_TOKEN in this service's variables ` +
-      `(get it with "npm run auth etsy" then "npm run auth -- --show-refresh-token"), ` +
-      `or place a token file at ${TOKEN_FILE}.`,
+function buildSetup(): { steps: SetupStep[]; faults: string[] } {
+  const faults: string[] = [];
+
+  // Genuine faults, not pending steps.
+  if (!storage.writable) {
+    faults.push(
+      `Cannot write to ${DATA_DIR}. On Railway this usually means the volume is ` +
+      `mounted with an owner the container cannot write as. Nothing is being saved.`,
     );
   }
-  if (!DRY_RUN && !existsSync(TOKEN_FILE)) {
-    warnings.push('DRY_RUN is false but there is no token, so scheduled runs will fail.');
+  if (storage.persistence === 'ephemeral') {
+    faults.push(
+      `Storage is ephemeral: data written by an earlier boot is gone. Do not publish ` +
+      `live until this is resolved, or listings will be created twice.`,
+    );
   }
 
+  const steps: SetupStep[] = [
+    {
+      id: 'volume',
+      label: 'Attach a persistent volume',
+      done: storage.platformMounted,
+      action: storage.onRailway
+        ? `Right-click the service on the Railway canvas -> Attach Volume -> mount path ${DATA_DIR} -> Save -> Redeploy. ` +
+          `Use ${DATA_DIR}, not /app: mounting over /app would replace the application itself.`
+        : `Mount a persistent directory at ${DATA_DIR}, or set DATA_DIR to one.`,
+      // Not blocking for dry runs, but publishing live without it means the ledger
+      // vanishes on redeploy and every SKU republishes.
+      blocking: false,
+    },
+    {
+      id: 'persistence',
+      label: 'Confirm the volume actually persists',
+      done: storage.persistence === 'confirmed',
+      action:
+        storage.persistence === 'confirmed'
+          ? undefined
+          : 'Redeploy once, then reload this page. It should report "confirmed across 2 boots". ' +
+            'If it still says first boot, the directory is not persisting.',
+      blocking: false,
+    },
+    {
+      id: 'auth',
+      label: 'Authorise Etsy',
+      done: existsSync(TOKEN_FILE),
+      action:
+        'Run the two commands below on your machine, then set the printed value as ' +
+        'ETSY_REFRESH_TOKEN in this service\'s variables. ENCRYPTION_KEY must match the ' +
+        'one you used locally.',
+      command: 'npm run auth etsy\nnpm run auth etsy --show-refresh-token',
+      blocking: true,
+    },
+    {
+      id: 'live',
+      label: 'Switch off dry-run mode',
+      done: !DRY_RUN,
+      action:
+        'Leave this until a dry run looks right. Then set DRY_RUN=false in the service ' +
+        'variables to start creating real listings.',
+      blocking: false,
+    },
+  ];
+
+  return { steps, faults };
+}
+
+function statusPayload() {
+  const ledger = readLedger();
+  const { steps, faults } = buildSetup();
+  const pending = steps.filter((s) => !s.done);
+
   return {
-    ok: true,
+    ok: faults.length === 0,
     mode: DRY_RUN ? 'dry-run' : 'live',
+    setupComplete: pending.length === 0,
+    setupDone: steps.length - pending.length,
+    setupTotal: steps.length,
+    /** True when a scheduled live run would fail. */
+    liveBlocked: !DRY_RUN && steps.some((s) => s.blocking && !s.done),
     listingsPerRun: LISTINGS_PER_RUN,
     dataDir: DATA_DIR,
     dataDirSource: describeSource(storage.source),
@@ -228,7 +311,8 @@ function statusPayload() {
     publishAtUtc: PUBLISH_AT,
     currentRun: state,
     manualTriggerEnabled: !!TRIGGER_TOKEN,
-    warnings,
+    setup: steps,
+    faults,
   };
 }
 
@@ -236,6 +320,29 @@ function page(): string {
   const s = statusPayload();
   const row = (k: string, v: string) =>
     `<tr><th>${escape(k)}</th><td>${escape(v)}</td></tr>`;
+
+  // Severity drives the header light. Unfinished setup is amber and deliberately
+  // not red: a fresh deploy legitimately starts with every step outstanding, and
+  // colouring that as failure both alarms the operator and hides real faults.
+  const severity = s.faults.length > 0 ? 'bad' : s.setupComplete ? 'ok' : 'todo';
+  const headline = state.running
+    ? 'Publishing now'
+    : s.faults.length > 0
+      ? 'Needs attention'
+      : s.setupComplete
+        ? 'Ready'
+        : `Setup — ${s.setupDone} of ${s.setupTotal} done`;
+
+  // Completed steps stay on the page rather than disappearing. Progress is the
+  // point: a list that only shows what is broken never looks like it is working.
+  const stepHtml = (st: (typeof s.setup)[number], i: number) => `
+<li class="step${st.done ? ' done' : ''}">
+<span class="mark">${st.done ? '&check;' : String(i + 1)}</span>
+<div class="txt"><span class="lbl">${escape(st.label)}${
+    !st.done && st.blocking ? ' <em>needed for live</em>' : ''
+  }</span>${st.done || !st.action ? '' : `<p class="act">${escape(st.action)}</p>`}${
+    st.done || !st.command ? '' : `<pre class="cmd">${escape(st.command)}</pre>`
+  }</div></li>`;
 
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -246,8 +353,9 @@ body{font-family:ui-sans-serif,system-ui,sans-serif;background:#0b0b0f;color:#e8
 margin:0;padding:2.5rem 1.25rem;line-height:1.55}
 main{max-width:46rem;margin:0 auto}
 h1{font-size:1.3rem;margin:0 0 .25rem;display:flex;align-items:center;gap:.55rem}
-.dot{width:.6rem;height:.6rem;border-radius:50%;background:#34c759}
-.dot.busy{background:#f5a524;animation:p 1.4s infinite}
+.dot{width:.6rem;height:.6rem;border-radius:50%;flex:0 0 auto}
+.dot.ok{background:#34c759}.dot.todo{background:#f5a524}.dot.bad{background:#ff453a}
+.dot.busy{animation:p 1.4s infinite}
 @keyframes p{50%{opacity:.35}}
 p.sub{color:#8b8b94;margin:0 0 1.75rem;font-size:.9rem}
 table{width:100%;border-collapse:collapse;margin:0 0 1.5rem;font-size:.9rem}
@@ -256,20 +364,45 @@ white-space:nowrap;vertical-align:top;width:12rem}
 td{padding:.45rem 0;font-family:ui-monospace,monospace;word-break:break-all}
 h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.09em;color:#8b8b94;
 margin:2rem 0 .6rem}
-.warn{border:1px solid #f5a52455;background:#f5a5241a;color:#f5c877;
+.fault{border:1px solid #ff453a55;background:#ff453a14;color:#ff9f97;
 padding:.7rem .9rem;border-radius:.5rem;margin:0 0 .6rem;font-size:.86rem}
+ol.steps{list-style:none;margin:0 0 1.5rem;padding:0}
+li.step{display:flex;gap:.75rem;padding:.75rem .9rem;border:1px solid #26262e;
+border-radius:.5rem;margin:0 0 .5rem;background:#111116}
+li.step.done{padding:.5rem .9rem;opacity:.6}
+.mark{flex:0 0 1.35rem;height:1.35rem;border-radius:50%;display:grid;
+place-items:center;font-size:.72rem;background:#26262e;color:#8b8b94;margin-top:.15rem}
+li.step.done .mark{background:#34c75926;color:#34c759}
+.txt{min-width:0}
+.lbl{font-size:.9rem;font-weight:500}
+.lbl em{font-style:normal;font-size:.7rem;color:#f5a524;border:1px solid #f5a52455;
+border-radius:.25rem;padding:.05rem .3rem;margin-left:.45rem;white-space:nowrap}
+p.act{margin:.35rem 0 0;font-size:.84rem;color:#a9a9b3}
 pre{background:#15151b;border:1px solid #26262e;border-radius:.5rem;padding:.85rem;
 overflow:auto;max-height:20rem;font-size:.78rem;margin:0}
-code{background:#15151b;padding:.1rem .35rem;border-radius:.25rem;font-size:.85em}
+pre.cmd{margin:.55rem 0 0;background:#0b0b0f;padding:.55rem .65rem;font-size:.76rem;
+color:#8fd3ff;white-space:pre-wrap;max-height:none}
 </style></head><body><main>
-<h1><span class="dot${state.running ? ' busy' : ''}"></span>Artisan Forge</h1>
-<p class="sub">${state.running ? 'Publishing now' : 'Idle'} &middot; ${escape(s.mode)} mode</p>
+<h1><span class="dot ${severity}${state.running ? ' busy' : ''}"></span>Artisan Forge</h1>
+<p class="sub">${escape(headline)} &middot; ${s.mode === 'live' ? 'live' : 'dry-run'} mode</p>
 
-${s.warnings.map((w) => `<div class="warn">${escape(w)}</div>`).join('')}
+${s.faults.map((f) => `<div class="fault">${escape(f)}</div>`).join('')}
+${
+  s.liveBlocked
+    ? `<div class="fault">Live mode is on but Etsy is not authorised, so the next
+scheduled run will fail. Finish step 3 below, or set DRY_RUN=true until you have.</div>`
+    : ''
+}
+${
+  s.setupComplete
+    ? ''
+    : `<h2>Setup — ${s.setupDone} of ${s.setupTotal} done</h2>
+<ol class="steps">${s.setup.map(stepHtml).join('')}</ol>`
+}
 
 <h2>Published</h2>
 <table>
-${row('Total in ledger', s.published.exists ? String(s.published.total) : 'no ledger yet')}
+${row('Total in ledger', s.published.exists ? String(s.published.total) : 'nothing yet')}
 ${row('Live listings', String(s.published.live))}
 ${row('Dry runs', String(s.published.dryRun))}
 ${row('Last published', s.published.lastPublishedAt ?? '—')}
@@ -281,18 +414,18 @@ ${row('Most recent title', s.published.lastTitle ?? '—')}
 ${row('Runs daily at', `${s.publishAtUtc} UTC`)}
 ${row('Next run', s.nextRunAt)}
 ${row('Listings per run', String(s.listingsPerRun))}
-${row('Mode', s.mode === 'live' ? 'LIVE — creates real listings' : 'dry run — nothing sent to Etsy')}
+${row('Mode', s.mode === 'live' ? 'LIVE — creates real listings' : 'dry run — nothing is sent to Etsy')}
 </table>
 
 <h2>Storage</h2>
 <table>
 ${row('Data directory', s.dataDir)}
 ${row('Resolved from', s.dataDirSource)}
-${row('Volume attached', s.storage.platformMounted ? 'yes' : 'NO')}
+${row('Volume attached', s.storage.platformMounted ? 'yes' : 'not yet')}
 ${row('Writable', s.storage.writable ? 'yes' : 'NO')}
 ${row('Persistence', {
   confirmed: `confirmed across ${s.storage.boots} boots since ${s.storage.firstBootAt ?? '?'}`,
-  unverified: 'unproven — redeploy once and check this again',
+  unverified: 'not yet proven — redeploy once, then reload this page',
   ephemeral: 'EPHEMERAL — data from an earlier boot is gone',
   unwritable: 'UNWRITABLE',
 }[s.storage.persistence])}
@@ -391,7 +524,10 @@ server.listen(PORT, '0.0.0.0', async () => {
   console.log(`  persistence   ${s.storage.persistence} (boot ${s.storage.boots})`);
   console.log(`  published     ${s.published.exists ? s.published.total : 0} in ledger`);
   console.log(`  next run      ${s.nextRunAt}`);
-  for (const w of s.warnings) console.log(`  WARNING       ${w}`);
+  for (const f of s.faults) console.log(`  FAULT         ${f}`);
+  for (const st of s.setup.filter((x) => !x.done)) {
+    console.log(`  SETUP TODO    ${st.label}`);
+  }
   scheduleNext();
 });
 
